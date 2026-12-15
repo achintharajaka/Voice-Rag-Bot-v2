@@ -1,0 +1,87 @@
+services:
+  mcp-openviking-server:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.node
+      args:
+        APP_PKG: "@voice-rag/mcp-server"
+        APP_DIR: "apps/mcp-server"
+    environment:
+      MCP_TRANSPORT: "http"
+      MCP_HTTP_HOST: "0.0.0.0"
+      MCP_HTTP_PORT: "3333"
+      OPENVIKING_DB_PATH: "/data/openviking-lancedb"
+      HF_CACHE_DIR: "/models/hf-cache"
+      EMBEDDING_MODEL: "Xenova/bge-m3"
+      SESSION_TTL_HOURS: "24"
+    volumes:
+      - ./data:/data
+      - ./models:/models
+    ports:
+      - "3333:3333"
+
+  voice-orchestrator:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.node
+      args:
+        APP_PKG: "@voice-rag/orchestrator"
+        APP_DIR: "apps/orchestrator"
+    depends_on:
+      - mcp-openviking-server
+    environment:
+      ORCHESTRATOR_HOST: "0.0.0.0"
+      ORCHESTRATOR_PORT: "3000"
+      MCP_HTTP_URL: "http://mcp-openviking-server:3333/mcp"
+      WHISPER_SI_URL: "http://whisper-si:8081"
+      WHISPER_TA_URL: "http://whisper-ta:8082"
+      OLLAMA_HOST: "http://ollama:11434"
+      OLLAMA_MODEL: "qwen2.5:7b-instruct-q4_K_M"
+      HF_CACHE_DIR: "/models/hf-cache"
+      VAD_MODEL_PATH: "/models/vad/silero_vad.onnx"
+      TTS_SI_MODEL: "/models/tts/si/si_LK-sinhala-medium.onnx"
+      TTS_SI_TOKENS: "/models/tts/si/tokens.txt"
+      TTS_TA_MODEL: "/models/tts/ta/model.onnx"
+      TTS_TA_TOKENS: "/models/tts/ta/tokens.txt"
+    volumes:
+      - ./models:/models
+    ports:
+      - "3000:3000"
+
+  react-ui:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.web
+    depends_on:
+      - voice-orchestrator
+    ports:
+      - "8080:80"
+
+  whisper-si:
+    image: ghcr.io/ggml-org/whisper.cpp:main-cuda
+    command: whisper-server -m /models/asr/ggml-small-sinhala-q8_0.bin -l si --host 0.0.0.0 --port 8081
+    volumes:
+      - ./models:/models
+    ports:
+      - "8081:8081"
+
+  whisper-ta:
+    image: ghcr.io/ggml-org/whisper.cpp:main-cuda
+    command: whisper-server -m /models/asr/ggml-tamil-small-q5_1.bin -l ta --host 0.0.0.0 --port 8082
+    volumes:
+      - ./models:/models
+    ports:
+      - "8082:8082"
+
+  ollama:
+    image: ollama/ollama:latest
+    environment:
+      OLLAMA_KEEP_ALIVE: "-1"
+      OLLAMA_NUM_PARALLEL: "2"
+    volumes:
+      - ollama_data:/root/.ollama
+    ports:
+      - "11434:11434"
+
+volumes:
+  ollama_data:

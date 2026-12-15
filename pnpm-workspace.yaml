@@ -1,0 +1,11 @@
+packages:
+  - "packages/*"
+  - "apps/*"
+allowBuilds:
+  esbuild: true
+  onnxruntime-node: true
+  protobufjs: true
+minimumReleaseAgeExclude:
+  - "@types/react@19.3.4"
+  - lucide-react@1.92.0
+  - vite@8.4.3

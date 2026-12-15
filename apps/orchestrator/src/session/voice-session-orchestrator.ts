@@ -1,0 +1,477 @@
+import crypto from "node:crypto";
+import type { WebSocket } from "ws";
+import {
+  ClientControlMessageSchema,
+  detectIndicScript,
+  encodeTtsAudioFrame,
+  type ChannelMode,
+  type DialectHint,
+  type DomainMode,
+  type LangCode,
+  type LatencyMetrics,
+  type ServerControlEvent,
+} from "@voice-rag/shared";
+import type { OrchestratorConfig } from "../config.js";
+import type { AsrEngine } from "../asr/asr-engine.js";
+import type { OpenVikingMcpClient } from "../mcp/mcp-client.js";
+import type { NllbTranslator } from "../nmt/nllb-translator.js";
+import type { LlmRefinementEngine, RefinementStats } from "../llm/refinement-stream.js";
+import { createClauseChunkerTransform } from "../streaming/clause-chunker.js";
+import type { DualTtsEngine } from "../tts/tts-engine.js";
+import { VoiceActivityDetector } from "../vad/silero-vad.js";
+
+export interface OrchestratorDeps {
+  config: OrchestratorConfig;
+  asr: AsrEngine;
+  mcp: OpenVikingMcpClient;
+  nmt: NllbTranslator;
+  llm: LlmRefinementEngine;
+  tts: DualTtsEngine;
+}
+
+export class VoiceSessionOrchestrator {
+  private sessionId: string = crypto.randomUUID();
+  private speakerRole: LangCode = "sin_Sinh";
+  private channelMode: ChannelMode = "dual";
+  private domain: DomainMode = "medical";
+  private dialect: DialectHint = "standard";
+  private ttsEnabled = true;
+
+  private readonly vad: VoiceActivityDetector;
+  private activeTurnAbort: AbortController | null = null;
+  private ttsPlaybackActive = false;
+  private audioSeq = 0;
+  private lastVadEmitMs = 0;
+  private turnQueue: Promise<void> = Promise.resolve();
+
+  constructor(
+    private readonly ws: WebSocket,
+    private readonly deps: OrchestratorDeps
+  ) {
+    this.vad = new VoiceActivityDetector(
+      deps.config.vadModelPath,
+      deps.config.vadThreshold,
+      deps.config.vadTrailSilenceMs
+    );
+
+    this.vad.on("speech_start", ({ rms, timestamp }) => {
+      // Full-duplex barge-in (SRS FR-2.3)
+      if (this.ttsPlaybackActive || this.activeTurnAbort) {
+        this.interruptActiveTurn("barge_in");
+      }
+      this.sendJson({
+        type: "vad_state",
+        state: "speaking",
+        speakerRole: this.speakerRole,
+        rms,
+        timestamp,
+      });
+    });
+
+    this.vad.on("vad_frame", ({ speaking, rms }) => {
+      const now = Date.now();
+      if (now - this.lastVadEmitMs >= 120) {
+        this.lastVadEmitMs = now;
+        this.sendJson({
+          type: "vad_state",
+          state: speaking ? "speaking" : "idle",
+          speakerRole: this.speakerRole,
+          rms,
+          timestamp: now,
+        });
+      }
+    });
+
+    this.vad.on("speech_end", ({ samples, timestamp }) => {
+      this.sendJson({
+        type: "vad_state",
+        state: "silence",
+        speakerRole: this.speakerRole,
+        timestamp,
+      });
+      this.enqueueTurn(() => this.handleSpeechUtterance(samples));
+    });
+  }
+
+  async sendSystemStatus(): Promise<void> {
+    const [asrStatus, llmStatus] = await Promise.all([
+      this.deps.asr.refreshHealth(),
+      this.deps.llm.refreshHealth(),
+    ]);
+    const ttsStatus = this.deps.tts.getStatus();
+    this.sendJson({
+      type: "system_status",
+      services: {
+        vad: this.vad.usingSileroOnnx,
+        mcp: this.deps.mcp.isConnected,
+        nllb: this.deps.nmt.isReady,
+        whisperSi: asrStatus.whisperSi,
+        whisperTa: asrStatus.whisperTa,
+        llm: llmStatus,
+        ttsSi: ttsStatus.ttsSi,
+        ttsTa: ttsStatus.ttsTa,
+      },
+      timestamp: Date.now(),
+    });
+  }
+
+  handleWsMessage(data: Buffer | ArrayBuffer | string, isBinary: boolean): void {
+    if (isBinary) {
+      const buf = Buffer.isBuffer(data)
+        ? data
+        : typeof data === "string"
+          ? Buffer.from(data)
+          : Buffer.from(data);
+      this.vad.pushInt16Frame(buf);
+      return;
+    }
+
+    const rawText = typeof data === "string" ? data : data.toString("utf8");
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(rawText);
+    } catch {
+      this.sendError("INVALID_JSON", "Control frame is not valid JSON", true);
+      return;
+    }
+
+    const result = ClientControlMessageSchema.safeParse(parsedJson);
+    if (!result.success) {
+      this.sendError(
+        "INVALID_CONTROL_SCHEMA",
+        result.error.issues.map((i) => i.message).join("; "),
+        true
+      );
+      return;
+    }
+
+    const msg = result.data;
+    switch (msg.type) {
+      case "session_config":
+        this.sessionId = msg.sessionId;
+        this.speakerRole = msg.speakerRole;
+        this.channelMode = msg.channelMode;
+        this.domain = msg.domain;
+        this.dialect = msg.dialect;
+        this.ttsEnabled = msg.ttsEnabled;
+        void this.sendSystemStatus();
+        break;
+
+      case "flush_audio":
+        this.vad.flush();
+        break;
+
+      case "text_turn": {
+        const inferredRole =
+          msg.speakerRole ??
+          (this.channelMode === "auto"
+            ? detectIndicScript(msg.text) ?? this.speakerRole
+            : this.speakerRole);
+        this.interruptActiveTurn("reset");
+        this.enqueueTurn(() =>
+          this.runTranslationAndTtsPipeline({
+            turnId: crypto.randomUUID(),
+            text: msg.text.trim(),
+            srcLang: inferredRole,
+            tgtLang: inferredRole === "sin_Sinh" ? "tam_Taml" : "sin_Sinh",
+            confidence: 1.0,
+            vadEndpointMs: 0,
+            asrMs: 0,
+          })
+        );
+        break;
+      }
+
+      case "clear_session":
+        this.interruptActiveTurn("reset");
+        void this.deps.mcp.purgeSession(this.sessionId).then((removedTurns) => {
+          this.sendJson({
+            type: "session_cleared",
+            sessionId: this.sessionId,
+            removedTurns,
+            timestamp: Date.now(),
+          });
+        });
+        break;
+
+      case "ping":
+        this.sendJson({ type: "pong", timestamp: Date.now() });
+        break;
+    }
+  }
+
+  dispose(): void {
+    this.interruptActiveTurn("reset");
+    this.vad.reset();
+  }
+
+  private interruptActiveTurn(reason: "barge_in" | "reset"): void {
+    if (this.activeTurnAbort) {
+      this.activeTurnAbort.abort();
+      this.activeTurnAbort = null;
+    }
+    this.ttsPlaybackActive = false;
+    this.sendJson({
+      type: "interrupt_playback",
+      reason,
+      timestamp: Date.now(),
+    });
+  }
+
+  private enqueueTurn(task: () => Promise<void>): void {
+    this.turnQueue = this.turnQueue.then(task).catch((err) => {
+      console.error("[Orchestrator] Turn error:", err);
+      this.sendError(
+        "TURN_PIPELINE_ERROR",
+        err instanceof Error ? err.message : String(err),
+        true
+      );
+    });
+  }
+
+  private async handleSpeechUtterance(samples: Float32Array): Promise<void> {
+    const turnId = crypto.randomUUID();
+    const asrRes = await this.deps.asr.transcribeUtterance(
+      samples,
+      this.speakerRole,
+      this.channelMode
+    );
+
+    if (!asrRes) {
+      this.sendError(
+        "ASR_UNAVAILABLE_OR_EMPTY",
+        "Could not transcribe speech (check whisper.cpp servers on :8081/:8082 or audio clarity).",
+        true
+      );
+      return;
+    }
+
+    await this.runTranslationAndTtsPipeline({
+      turnId,
+      text: asrRes.text,
+      srcLang: asrRes.srcLang,
+      tgtLang: asrRes.tgtLang,
+      confidence: asrRes.confidence,
+      vadEndpointMs: this.deps.config.vadTrailSilenceMs,
+      asrMs: asrRes.asrMs,
+    });
+  }
+
+  private async runTranslationAndTtsPipeline(params: {
+    turnId: string;
+    text: string;
+    srcLang: LangCode;
+    tgtLang: LangCode;
+    confidence: number;
+    vadEndpointMs: number;
+    asrMs: number;
+  }): Promise<void> {
+    const turnStart = performance.now();
+    const abortController = new AbortController();
+    this.activeTurnAbort = abortController;
+    const { signal } = abortController;
+
+    try {
+      // FR-3.4: Emit source transcript immediately before translation completes
+      this.sendJson({
+        type: "transcript_source",
+        turnId: params.turnId,
+        sessionId: this.sessionId,
+        text: params.text,
+        srcLang: params.srcLang,
+        tgtLang: params.tgtLang,
+        confidence: params.confidence,
+        isPartial: false,
+        timestamp: Date.now(),
+      });
+
+      // Stage 4: Parallel speculative MCP RAG + NLLB-200 baseline translation
+      const [mcpOutcome, nmtOutcome] = await Promise.all([
+        this.deps.mcp.retrieveContextWithWatchdog(
+          {
+            session_id: this.sessionId,
+            source_text: params.text,
+            src_lang: params.srcLang,
+            tgt_lang: params.tgtLang,
+            domain: this.domain,
+            dialect_hint: this.dialect,
+            top_k: 5,
+          },
+          this.deps.config.mcpTimeoutMs
+        ),
+        this.deps.nmt.translate(params.text, params.srcLang, params.tgtLang),
+      ]);
+
+      if (signal.aborted) return;
+
+      // Stage 5 + Stage 6: Stream LLM tokens -> Clause TransformStream -> Sequential TTS
+      const tokenGen = this.deps.llm.streamRefinedTokens(
+        {
+          srcLang: params.srcLang,
+          tgtLang: params.tgtLang,
+          domain: this.domain,
+          dialect: this.dialect,
+          rawAsrText: params.text,
+          nllbDraft: nmtOutcome.draftText,
+          context: mcpOutcome.context,
+          signal,
+        },
+        mcpOutcome.timedOut
+      );
+
+      const clauseTransform = createClauseChunkerTransform(
+        this.deps.config.maxClauseChars
+      );
+      const writer = clauseTransform.writable.getWriter();
+      const reader = clauseTransform.readable.getReader();
+
+      let llmStats: RefinementStats = {
+        firstTokenMs: 0,
+        totalMs: 0,
+        fallbackMode: "none",
+        fullText: nmtOutcome.draftText,
+      };
+
+      let accumulated = "";
+      const tokenPump = (async () => {
+        try {
+          while (true) {
+            const step = await tokenGen.next();
+            if (step.done) {
+              llmStats = step.value;
+              break;
+            }
+            if (signal.aborted) break;
+            accumulated += step.value;
+            this.sendJson({
+              type: "transcript_target_delta",
+              turnId: params.turnId,
+              delta: step.value,
+              accumulated,
+              baselineDraft: nmtOutcome.draftText,
+              isFinal: false,
+              appliedGlossaries: mcpOutcome.context.glossary_matches,
+              timestamp: Date.now(),
+            });
+            await writer.write(step.value);
+          }
+          await writer.close();
+        } catch (err) {
+          await writer.abort(err);
+        }
+      })();
+
+      let ttsFirstChunkMs = 0;
+      this.ttsPlaybackActive = this.ttsEnabled;
+
+      try {
+        while (true) {
+          const { value: clause, done } = await reader.read();
+          if (done || signal.aborted) break;
+          if (!clause || !this.ttsEnabled) continue;
+
+          const ttsStart = performance.now();
+          const audio = await this.deps.tts.synthesize(clause, params.tgtLang, signal);
+          if (signal.aborted) break;
+
+          if (audio && audio.samples.length > 0) {
+            if (ttsFirstChunkMs === 0) {
+              ttsFirstChunkMs = Math.round(performance.now() - ttsStart);
+            }
+            const frame = encodeTtsAudioFrame(
+              this.audioSeq++,
+              audio.sampleRate,
+              audio.samples
+            );
+            this.sendBinary(frame);
+          }
+        }
+      } finally {
+        reader.releaseLock();
+        await tokenPump;
+        this.ttsPlaybackActive = false;
+      }
+
+      if (signal.aborted) return;
+
+      const finalTargetText = llmStats.fullText || accumulated.trim() || nmtOutcome.draftText;
+
+      this.sendJson({
+        type: "transcript_target_delta",
+        turnId: params.turnId,
+        delta: "",
+        accumulated: finalTargetText,
+        baselineDraft: nmtOutcome.draftText,
+        isFinal: true,
+        fallbackUsed: llmStats.fallbackMode !== "none",
+        appliedGlossaries: mcpOutcome.context.glossary_matches,
+        timestamp: Date.now(),
+      });
+
+      const parallelMs = Math.max(mcpOutcome.mcpMs, nmtOutcome.nllbMs);
+      const ttfaMs =
+        params.vadEndpointMs +
+        params.asrMs +
+        parallelMs +
+        llmStats.firstTokenMs +
+        ttsFirstChunkMs;
+
+      const metrics: LatencyMetrics = {
+        turnId: params.turnId,
+        vadEndpointMs: params.vadEndpointMs,
+        asrMs: params.asrMs,
+        mcpMs: mcpOutcome.mcpMs,
+        nllbMs: nmtOutcome.nllbMs,
+        llmFirstTokenMs: llmStats.firstTokenMs,
+        llmTotalMs: llmStats.totalMs,
+        ttsFirstChunkMs,
+        ttfaMs: Math.max(ttfaMs, Math.round(performance.now() - turnStart)),
+        fallbackMode: llmStats.fallbackMode,
+        timestamp: Date.now(),
+      };
+
+      this.sendJson({
+        type: "latency_metrics",
+        ...metrics,
+      });
+
+      // FR-4.4: Persist turn asynchronously to OpenViking session memory
+      void this.deps.mcp.appendSessionTurn({
+        session_id: this.sessionId,
+        turn_id: params.turnId,
+        src_lang: params.srcLang,
+        tgt_lang: params.tgtLang,
+        raw_asr_text: params.text,
+        refined_target_text: finalTargetText,
+        applied_glossary_ids: mcpOutcome.context.glossary_matches.map((g) => g.id),
+      });
+    } finally {
+      if (this.activeTurnAbort === abortController) {
+        this.activeTurnAbort = null;
+      }
+      this.ttsPlaybackActive = false;
+    }
+  }
+
+  private sendJson(event: ServerControlEvent): void {
+    if (this.ws.readyState === 1) {
+      this.ws.send(JSON.stringify(event));
+    }
+  }
+
+  private sendBinary(bytes: Uint8Array): void {
+    if (this.ws.readyState === 1) {
+      this.ws.send(bytes, { binary: true });
+    }
+  }
+
+  private sendError(code: string, message: string, recoverable: boolean): void {
+    this.sendJson({
+      type: "error",
+      code,
+      message,
+      recoverable,
+      timestamp: Date.now(),
+    });
+  }
+}

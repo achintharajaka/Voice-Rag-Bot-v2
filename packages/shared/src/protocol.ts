@@ -1,0 +1,227 @@
+import { z } from "zod";
+import type {
+  GlossaryMatchSummary,
+  LangCode,
+  LatencyMetrics,
+  SubsystemHealth,
+} from "./types.js";
+
+export const LangCodeSchema = z.enum(["sin_Sinh", "tam_Taml"]);
+export const DomainModeSchema = z.enum(["medical", "legal", "civic", "general"]);
+export const DialectHintSchema = z.enum(["standard", "jaffna_ta", "upcountry"]);
+export const ChannelModeSchema = z.enum(["dual", "auto"]);
+
+export const SessionConfigMessageSchema = z.object({
+  type: z.literal("session_config"),
+  sessionId: z.string().min(1),
+  speakerRole: LangCodeSchema,
+  channelMode: ChannelModeSchema.optional().default("dual"),
+  domain: DomainModeSchema.default("medical"),
+  dialect: DialectHintSchema.default("standard"),
+  ttsEnabled: z.boolean().optional().default(true),
+});
+
+export const TextTurnMessageSchema = z.object({
+  type: z.literal("text_turn"),
+  text: z.string().min(1).max(2000),
+  speakerRole: LangCodeSchema.optional(),
+});
+
+export const FlushAudioMessageSchema = z.object({
+  type: z.literal("flush_audio"),
+});
+
+export const ClearSessionMessageSchema = z.object({
+  type: z.literal("clear_session"),
+});
+
+export const PingMessageSchema = z.object({
+  type: z.literal("ping"),
+  timestamp: z.number().optional(),
+});
+
+export const ClientControlMessageSchema = z.discriminatedUnion("type", [
+  SessionConfigMessageSchema,
+  TextTurnMessageSchema,
+  FlushAudioMessageSchema,
+  ClearSessionMessageSchema,
+  PingMessageSchema,
+]);
+
+export type SessionConfigMessage = z.infer<typeof SessionConfigMessageSchema>;
+export type ClientControlMessage = z.infer<typeof ClientControlMessageSchema>;
+
+export type ServerControlEvent =
+  | {
+      type: "vad_state";
+      state: "speaking" | "silence" | "idle";
+      speakerRole: LangCode;
+      rms?: number;
+      timestamp: number;
+    }
+  | {
+      type: "transcript_source";
+      turnId: string;
+      sessionId: string;
+      text: string;
+      srcLang: LangCode;
+      tgtLang: LangCode;
+      confidence: number;
+      isPartial: boolean;
+      timestamp: number;
+    }
+  | {
+      type: "transcript_target_delta";
+      turnId: string;
+      delta: string;
+      accumulated: string;
+      baselineDraft?: string;
+      isFinal: boolean;
+      fallbackUsed?: boolean;
+      appliedGlossaries?: GlossaryMatchSummary[];
+      timestamp: number;
+    }
+  | {
+      type: "interrupt_playback";
+      reason: "barge_in" | "reset";
+      timestamp: number;
+    }
+  | ({
+      type: "latency_metrics";
+    } & LatencyMetrics)
+  | {
+      type: "system_status";
+      services: SubsystemHealth;
+      timestamp: number;
+    }
+  | {
+      type: "session_cleared";
+      sessionId: string;
+      removedTurns: number;
+      timestamp: number;
+    }
+  | {
+      type: "pong";
+      timestamp: number;
+    }
+  | {
+      type: "error";
+      code: string;
+      message: string;
+      recoverable: boolean;
+      timestamp: number;
+    };
+
+export const TTS_FRAME_HEADER_BYTES = 8;
+
+/**
+ * Encodes synthesized TTS audio as a binary frame per SRS 5.1:
+ * [4-byte sequence uint32 LE][4-byte sampleRate uint32 LE][Float32 LE PCM samples]
+ */
+export function encodeTtsAudioFrame(
+  sequence: number,
+  sampleRate: number,
+  samples: Float32Array
+): Uint8Array {
+  const byteLength = TTS_FRAME_HEADER_BYTES + samples.byteLength;
+  const buffer = new ArrayBuffer(byteLength);
+  const view = new DataView(buffer);
+  view.setUint32(0, sequence >>> 0, true);
+  view.setUint32(4, sampleRate >>> 0, true);
+  new Float32Array(buffer, TTS_FRAME_HEADER_BYTES, samples.length).set(samples);
+  return new Uint8Array(buffer);
+}
+
+export interface DecodedTtsAudioFrame {
+  sequence: number;
+  sampleRate: number;
+  samples: Float32Array;
+}
+
+export function decodeTtsAudioFrame(data: ArrayBuffer | Uint8Array): DecodedTtsAudioFrame {
+  const u8 = data instanceof Uint8Array ? data : new Uint8Array(data);
+  if (u8.byteLength < TTS_FRAME_HEADER_BYTES) {
+    throw new Error(`Invalid TTS audio frame: expected >= 8 bytes, got ${u8.byteLength}`);
+  }
+  const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const sequence = view.getUint32(0, true);
+  const sampleRate = view.getUint32(4, true);
+  const payloadBytes = u8.byteLength - TTS_FRAME_HEADER_BYTES;
+  const sampleCount = Math.floor(payloadBytes / 4);
+  const samples = new Float32Array(sampleCount);
+  for (let i = 0; i < sampleCount; i++) {
+    samples[i] = view.getFloat32(TTS_FRAME_HEADER_BYTES + i * 4, true);
+  }
+  return { sequence, sampleRate, samples };
+}
+
+export function int16ToFloat32(pcm: Int16Array): Float32Array {
+  const out = new Float32Array(pcm.length);
+  for (let i = 0; i < pcm.length; i++) {
+    const s = pcm[i];
+    out[i] = s < 0 ? s / 32768 : s / 32767;
+  }
+  return out;
+}
+
+export function float32ToInt16(samples: Float32Array): Int16Array {
+  const out = new Int16Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    out[i] = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+  }
+  return out;
+}
+
+/**
+ * Wraps raw 16kHz mono Float32/Int16 PCM into a standard RIFF WAV container for whisper.cpp HTTP POST.
+ */
+export function encodeWav16kMono(samples: Float32Array | Int16Array, sampleRate = 16000): Uint8Array {
+  const int16 = samples instanceof Int16Array ? samples : float32ToInt16(samples);
+  const dataSize = int16.byteLength;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+
+  const writeAscii = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeAscii(0, "RIFF");
+  view.setUint32(4, 36 + dataSize, true);
+  writeAscii(8, "WAVE");
+  writeAscii(12, "fmt ");
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // byte rate
+  view.setUint16(32, 2, true); // block align
+  view.setUint16(34, 16, true); // bits per sample
+  writeAscii(36, "data");
+  view.setUint32(40, dataSize, true);
+
+  new Uint8Array(buffer, 44).set(
+    new Uint8Array(int16.buffer, int16.byteOffset, int16.byteLength)
+  );
+  return new Uint8Array(buffer);
+}
+
+/**
+ * Simple Unicode block heuristic for Sinhala (\u0D80-\u0DFF) vs Tamil (\u0B80-\u0BFF).
+ */
+export function detectIndicScript(text: string): LangCode | null {
+  let sinhalaCount = 0;
+  let tamilCount = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code >= 0x0d80 && code <= 0x0dff) {
+      sinhalaCount++;
+    } else if (code >= 0x0b80 && code <= 0x0bff) {
+      tamilCount++;
+    }
+  }
+  if (sinhalaCount === 0 && tamilCount === 0) return null;
+  return sinhalaCount >= tamilCount ? "sin_Sinh" : "tam_Taml";
+}

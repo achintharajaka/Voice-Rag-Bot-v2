@@ -1,0 +1,27 @@
+{
+  "name": "voice-rag-translator",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Bidirectional Sinhala <-> Tamil Voice RAG Translation System (100% Open-Source, Zero-Python Runtime)",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "setup:models": "node scripts/setup-models.mjs",
+    "dev:mcp": "pnpm --filter @voice-rag/mcp-server dev",
+    "dev:orchestrator": "pnpm --filter @voice-rag/orchestrator dev",
+    "dev:web": "pnpm --filter @voice-rag/web dev",
+    "dev": "node scripts/start-dev.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
