@@ -1,19 +1,24 @@
 import {
   decodeTtsAudioFrame,
+  type AiRuntimeConfig,
   type ChannelMode,
   type DialectHint,
   type DomainMode,
   type LangCode,
   type ServerControlEvent,
+  type VoiceGender,
 } from "@voice-rag/shared";
 
 export interface SessionSettings {
   sessionId: string;
   speakerRole: LangCode;
+  targetLang: LangCode;
   channelMode: ChannelMode;
   domain: DomainMode;
   dialect: DialectHint;
+  voiceGender: VoiceGender;
   ttsEnabled: boolean;
+  aiConfig?: AiRuntimeConfig;
 }
 
 export class VoiceWebSocketClient {
@@ -23,10 +28,14 @@ export class VoiceWebSocketClient {
   private captureNode: AudioWorkletNode | null = null;
   private playbackNode: AudioWorkletNode | null = null;
   private micSource: MediaStreamAudioSourceNode | null = null;
+  private micAnalyser: AnalyserNode | null = null;
+  private ttsAnalyser: AnalyserNode | null = null;
   private halfDuplexGuard = false;
   private isCapturing = false;
   private captureModuleLoaded = false;
   private playbackInitPromise: Promise<AudioContext> | null = null;
+  private intentionalClose = false;
+  private connectEpoch = 0;
 
   constructor(
     private readonly onEvent: (event: ServerControlEvent) => void,
@@ -34,30 +43,78 @@ export class VoiceWebSocketClient {
     private readonly onPlaybackChange: (playing: boolean) => void
   ) {}
 
+  getAnalysers(): {
+    micAnalyser: AnalyserNode | null;
+    ttsAnalyser: AnalyserNode | null;
+  } {
+    return {
+      micAnalyser: this.micAnalyser,
+      ttsAnalyser: this.ttsAnalyser,
+    };
+  }
+
   async connect(wsUrl: string, initialConfig: SessionSettings): Promise<void> {
-    this.disconnect();
+    this.disconnect(true);
+    this.intentionalClose = false;
+    const epoch = ++this.connectEpoch;
 
     await new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(wsUrl);
       ws.binaryType = "arraybuffer";
+      let settled = false;
 
       ws.onopen = () => {
+        if (this.intentionalClose || epoch !== this.connectEpoch) {
+          ws.close();
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+          return;
+        }
         this.ws = ws;
         this.onConnectionChange(true);
         this.sendSessionConfig(initialConfig);
-        resolve();
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
       };
 
       ws.onerror = () => {
-        reject(new Error(`Failed to connect WebSocket to ${wsUrl}`));
+        if (this.intentionalClose || epoch !== this.connectEpoch) {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+          return;
+        }
+        if (!settled) {
+          settled = true;
+          reject(new Error(`Failed to connect WebSocket to ${wsUrl}`));
+        }
       };
 
       ws.onclose = () => {
-        this.onConnectionChange(false);
-        this.ws = null;
+        const isCurrent = !this.intentionalClose && epoch === this.connectEpoch;
+        if (this.ws === ws) {
+          this.ws = null;
+        }
+        if (isCurrent) {
+          this.onConnectionChange(false);
+        }
+        if (!settled) {
+          settled = true;
+          if (isCurrent) {
+            reject(new Error(`WebSocket closed before opening (${wsUrl})`));
+          } else {
+            resolve();
+          }
+        }
       };
 
       ws.onmessage = (evt) => {
+        if (epoch !== this.connectEpoch) return;
         if (evt.data instanceof ArrayBuffer) {
           this.handleBinaryTtsFrame(evt.data);
           return;
@@ -69,26 +126,37 @@ export class VoiceWebSocketClient {
           }
           this.onEvent(parsed);
         } catch {
-          // ignore malformed event
+          // ignore malformed JSON
         }
       };
     });
   }
 
-  disconnect(): void {
+  disconnect(silent = false): void {
+    this.intentionalClose = true;
+    this.connectEpoch++;
     void this.stopMicrophone();
     if (this.ws) {
-      this.ws.close();
+      const sock = this.ws;
       this.ws = null;
+      sock.onopen = null;
+      sock.onmessage = null;
+      sock.onerror = null;
+      sock.onclose = null;
+      sock.close();
     }
-    if (this.audioCtx) {
+    if (this.audioCtx && !silent) {
       void this.audioCtx.close();
       this.audioCtx = null;
       this.playbackNode = null;
+      this.ttsAnalyser = null;
+      this.micAnalyser = null;
       this.playbackInitPromise = null;
       this.captureModuleLoaded = false;
     }
-    this.onConnectionChange(false);
+    if (!silent) {
+      this.onConnectionChange(false);
+    }
   }
 
   sendSessionConfig(config: SessionSettings): void {
@@ -98,11 +166,24 @@ export class VoiceWebSocketClient {
     });
   }
 
-  sendTextTurn(text: string, speakerRole?: LangCode): void {
+  sendTextTurn(text: string, speakerRole?: LangCode, targetLang?: LangCode): void {
     this.sendJson({
       type: "text_turn",
       text,
       speakerRole,
+      targetLang,
+    });
+  }
+
+  speakText(text: string, lang: LangCode, voiceGender?: VoiceGender): void {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    this.clearPlayback();
+    this.sendJson({
+      type: "speak_text",
+      text: trimmed,
+      lang,
+      voiceGender,
     });
   }
 
@@ -128,6 +209,10 @@ export class VoiceWebSocketClient {
         const ctx = new AudioContext();
         await ctx.audioWorklet.addModule("/worklets/playback-worklet.js");
         const playbackNode = new AudioWorkletNode(ctx, "pcm-playback-processor");
+        const ttsAnalyser = ctx.createAnalyser();
+        ttsAnalyser.fftSize = 256;
+        ttsAnalyser.smoothingTimeConstant = 0.78;
+
         playbackNode.port.onmessage = (evt) => {
           if (evt.data?.type === "playback_state") {
             const playing = Boolean(evt.data.playing);
@@ -137,9 +222,13 @@ export class VoiceWebSocketClient {
             }
           }
         };
-        playbackNode.connect(ctx.destination);
+
+        playbackNode.connect(ttsAnalyser);
+        ttsAnalyser.connect(ctx.destination);
+
         this.audioCtx = ctx;
         this.playbackNode = playbackNode;
+        this.ttsAnalyser = ttsAnalyser;
         return ctx;
       })();
     }
@@ -158,6 +247,7 @@ export class VoiceWebSocketClient {
       await ctx.audioWorklet.addModule("/worklets/capture-worklet.js");
       this.captureModuleLoaded = true;
     }
+
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
@@ -168,34 +258,46 @@ export class VoiceWebSocketClient {
     });
 
     const source = ctx.createMediaStreamSource(stream);
-    const captureNode = new AudioWorkletNode(ctx, "pcm-capture-processor");
+    const micAnalyser = ctx.createAnalyser();
+    micAnalyser.fftSize = 256;
+    micAnalyser.smoothingTimeConstant = 0.76;
 
+    const captureNode = new AudioWorkletNode(ctx, "pcm-capture-processor");
     captureNode.port.onmessage = (evt) => {
-      if (evt.data instanceof ArrayBuffer && this.ws?.readyState === WebSocket.OPEN) {
+      if (evt.data instanceof ArrayBuffer && this.ws && this.ws.readyState === WebSocket.OPEN) {
         this.ws.send(evt.data);
       }
     };
 
-    // Connect capture node to a silent gain node so Web Audio pulls process() without feedback
     const silentGain = ctx.createGain();
     silentGain.gain.value = 0;
-    source.connect(captureNode);
+
+    source.connect(micAnalyser);
+    micAnalyser.connect(captureNode);
     captureNode.connect(silentGain);
     silentGain.connect(ctx.destination);
 
     this.micStream = stream;
     this.micSource = source;
+    this.micAnalyser = micAnalyser;
     this.captureNode = captureNode;
     this.isCapturing = true;
   }
 
   async stopMicrophone(): Promise<void> {
+    const wasCapturing = this.isCapturing;
     this.isCapturing = false;
-    this.flushAudio();
+    if (wasCapturing) {
+      this.flushAudio();
+    }
 
     if (this.captureNode) {
       this.captureNode.disconnect();
       this.captureNode = null;
+    }
+    if (this.micAnalyser) {
+      this.micAnalyser.disconnect();
+      this.micAnalyser = null;
     }
     if (this.micSource) {
       this.micSource.disconnect();
@@ -230,7 +332,7 @@ export class VoiceWebSocketClient {
   }
 
   private sendJson(payload: unknown): void {
-    if (this.ws?.readyState === WebSocket.OPEN) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(payload));
     }
   }

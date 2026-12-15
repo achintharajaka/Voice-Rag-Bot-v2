@@ -30,12 +30,20 @@ async function main(): Promise<void> {
     embeddings,
     config.sessionTtlHours
   );
-  await store.init();
+
+  // Connect MCP transports immediately so JSON-RPC initialize never stalls
+  // while BGE-M3 / LanceDB warms in the background.
+  const storeReady = store.init().catch((err) => {
+    console.error("[MCP] Background store initialization failed:", err);
+    throw err;
+  });
 
   const cleanupTimer = setInterval(() => {
-    void store.purgeExpiredSessions().catch((err) => {
-      console.error("[MCP] TTL purge error:", err);
-    });
+    void storeReady
+      .then(() => store.purgeExpiredSessions())
+      .catch((err) => {
+        console.error("[MCP] TTL purge error:", err);
+      });
   }, 15 * 60 * 1000);
   cleanupTimer.unref();
 
@@ -126,6 +134,8 @@ async function main(): Promise<void> {
       });
     });
   }
+
+  await storeReady;
 }
 
 main().catch((err) => {

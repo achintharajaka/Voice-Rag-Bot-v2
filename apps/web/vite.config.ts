@@ -1,22 +1,30 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+const webPort = Number(process.env.WEB_PORT ?? "4173");
+const orchestratorPort = Number(process.env.ORCHESTRATOR_PORT ?? "3456");
+const orchestratorHttp = `http://127.0.0.1:${orchestratorPort}`;
+const orchestratorWs = `ws://127.0.0.1:${orchestratorPort}`;
+
 export default defineConfig({
   plugins: [react()],
   server: {
-    port: 5173,
+    host: "127.0.0.1",
+    port: webPort,
+    strictPort: false,
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:3000",
+        target: orchestratorHttp,
         changeOrigin: true,
       },
       "/health": {
-        target: "http://127.0.0.1:3000",
+        target: orchestratorHttp,
         changeOrigin: true,
       },
       "/ws": {
-        target: "ws://127.0.0.1:3000",
+        target: orchestratorWs,
         ws: true,
+        changeOrigin: true,
       },
     },
   },

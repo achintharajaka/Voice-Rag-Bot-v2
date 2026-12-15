@@ -1,7 +1,36 @@
-export type LangCode = "sin_Sinh" | "tam_Taml";
+export type LangCode = "sin_Sinh" | "tam_Taml" | "eng_Latn";
 export type DomainMode = "medical" | "legal" | "civic" | "general";
 export type DialectHint = "standard" | "jaffna_ta" | "upcountry";
 export type ChannelMode = "dual" | "auto";
+export type VoiceGender = "female" | "male";
+
+export type AiProviderId =
+  | "ollama"
+  | "llama_cpp"
+  | "local_nllb"
+  | "gemini"
+  | "claude"
+  | "openai"
+  | "grok"
+  | "openai_compatible";
+
+export interface AiRuntimeConfig {
+  provider: AiProviderId;
+  model: string;
+  apiKey?: string;
+  baseUrl?: string;
+  temperature?: number;
+}
+
+export interface ProviderPreset {
+  id: AiProviderId;
+  label: string;
+  isLocal: boolean;
+  requiresApiKey: boolean;
+  defaultBaseUrl?: string;
+  defaultModels: string[];
+  description: string;
+}
 
 export interface GlossaryRecord {
   id: string;
@@ -27,6 +56,48 @@ export interface GlossaryMatchSummary {
   context_note: string;
   score: number;
   match_type: "hybrid" | "exact" | "vector";
+}
+
+export interface MemoryRecord {
+  memory_id: string;
+  session_id: string;
+  uri: string;
+  title: string;
+  content: string;
+  tags: string[];
+  lang?: LangCode;
+  timestamp: number;
+}
+
+export type KnowledgeSourceType =
+  | "text"
+  | "markdown"
+  | "csv"
+  | "excel"
+  | "pdf"
+  | "docx"
+  | "json"
+  | "schema"
+  | "sqlite";
+
+export interface KnowledgeDocumentSummary {
+  source_id: string;
+  source_name: string;
+  source_type: KnowledgeSourceType;
+  uri: string;
+  chunk_count: number;
+  created_at: number;
+  preview: string;
+}
+
+export interface KnowledgeChunkMatch {
+  chunk_id: string;
+  source_id: string;
+  source_name: string;
+  source_type: KnowledgeSourceType;
+  uri: string;
+  content: string;
+  score: number;
 }
 
 export interface SessionTurnRecord {
@@ -65,6 +136,8 @@ export interface RetrieveContextInput {
 
 export interface RetrieveContextResult {
   glossary_matches: GlossaryMatchSummary[];
+  knowledge_matches: KnowledgeChunkMatch[];
+  memory_matches: MemoryRecord[];
   recent_turns: SessionTurnSummary[];
   semantic_turns: SessionTurnSummary[];
   retrieval_ms: number;
@@ -100,7 +173,14 @@ export interface LatencyMetrics {
   ttsFirstChunkMs: number;
   ttfaMs: number;
   fallbackMode: FallbackMode;
+  providerUsed?: AiProviderId;
+  modelUsed?: string;
   timestamp: number;
+}
+
+export interface VoiceAvailability {
+  female: boolean;
+  male: boolean;
 }
 
 export interface SubsystemHealth {
@@ -109,7 +189,11 @@ export interface SubsystemHealth {
   nllb: boolean;
   whisperSi: "ready" | "onnx_fallback" | "offline";
   whisperTa: "ready" | "onnx_fallback" | "offline";
-  llm: "ollama" | "llama_cpp" | "fallback_nllb";
+  whisperEn: "ready" | "shared_multilingual" | "onnx_fallback" | "offline";
+  llm: AiProviderId | "fallback_nllb";
+  llmModel?: string;
   ttsSi: boolean;
   ttsTa: boolean;
+  ttsEn: boolean;
+  ttsVoices: Record<LangCode, VoiceAvailability>;
 }

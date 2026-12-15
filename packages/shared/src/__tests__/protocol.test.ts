@@ -75,6 +75,14 @@ describe("shared protocol and OpenViking URI utilities", () => {
     });
     expect(parsed.type).toBe("session_config");
 
+    const speakMsg = ClientControlMessageSchema.parse({
+      type: "speak_text",
+      text: "පපුවේ මහන්සිය",
+      lang: "sin_Sinh",
+      voiceGender: "female",
+    });
+    expect(speakMsg.type).toBe("speak_text");
+
     expect(detectIndicScript("පපුවේ මහන්සිය")).toBe("sin_Sinh");
     expect(detectIndicScript("நெஞ்சு வலி")).toBe("tam_Taml");
     expect(detectIndicScript("chest pain")).toBeNull();

@@ -8,8 +8,13 @@ import type {
   DialectHint,
   DomainMode,
   GlossaryRecord,
+  KnowledgeDocumentSummary,
+  KnowledgeSourceType,
+  LangCode,
+  MemoryRecord,
   RetrieveContextInput,
   RetrieveContextResult,
+  SessionTurnSummary,
 } from "@voice-rag/shared";
 
 export interface McpContextOutcome {
@@ -20,6 +25,8 @@ export interface McpContextOutcome {
 
 const EMPTY_CONTEXT: RetrieveContextResult = {
   glossary_matches: [],
+  knowledge_matches: [],
+  memory_matches: [],
   recent_turns: [],
   semantic_turns: [],
   retrieval_ms: 0,
@@ -43,7 +50,7 @@ export class OpenVikingMcpClient {
     this.initPromise = (async () => {
       const client = new Client({
         name: "voice-orchestrator-mcp-client",
-        version: "2.0.0",
+        version: "2.1.0",
       });
 
       if (this.httpUrl) {
@@ -80,13 +87,21 @@ export class OpenVikingMcpClient {
     }
   }
 
-  /**
-   * Executes retrieve_translation_context with an explicit watchdog circuit breaker
-   * (200ms default per SRS FR-5.4 & SAD Section 6).
-   */
+  private async callJsonTool<T>(
+    name: string,
+    args: Record<string, unknown>,
+    fallback: T
+  ): Promise<T> {
+    if (!this.client || !this.isConnected) return fallback;
+    const res = await this.client.callTool({ name, arguments: args });
+    const items = res.content as { type: string; text?: string }[];
+    if (!items[0]?.text) return fallback;
+    return JSON.parse(items[0].text) as T;
+  }
+
   async retrieveContextWithWatchdog(
     input: RetrieveContextInput,
-    timeoutMs = 200
+    timeoutMs = 800
   ): Promise<McpContextOutcome> {
     const start = performance.now();
     if (!this.client || !this.isConnected) {
@@ -95,17 +110,11 @@ export class OpenVikingMcpClient {
 
     let timer: NodeJS.Timeout | undefined;
     try {
-      const callPromise = this.client
-        .callTool({
-          name: "retrieve_translation_context",
-          arguments: { ...input },
-        })
-        .then((res) => {
-          const items = res.content as { type: string; text?: string }[];
-          const text = items[0]?.text;
-          if (!text) return EMPTY_CONTEXT;
-          return JSON.parse(text) as RetrieveContextResult;
-        });
+      const callPromise = this.callJsonTool<RetrieveContextResult>(
+        "retrieve_translation_context",
+        { ...input },
+        EMPTY_CONTEXT
+      );
 
       const timeoutPromise = new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), timeoutMs);
@@ -141,41 +150,114 @@ export class OpenVikingMcpClient {
     }
   }
 
+  async getSessionTurns(sessionId: string): Promise<SessionTurnSummary[]> {
+    return this.callJsonTool<SessionTurnSummary[]>(
+      "get_session_turns",
+      { session_id: sessionId },
+      []
+    );
+  }
+
   async listGlossaries(
     domain?: DomainMode,
     dialect?: DialectHint
   ): Promise<GlossaryRecord[]> {
-    if (!this.client || !this.isConnected) return [];
-    const res = await this.client.callTool({
-      name: "list_glossaries",
-      arguments: { domain, dialect },
-    });
-    const items = res.content as { type: string; text?: string }[];
-    return items[0]?.text ? (JSON.parse(items[0].text) as GlossaryRecord[]) : [];
+    return this.callJsonTool<GlossaryRecord[]>(
+      "list_glossaries",
+      { domain, dialect },
+      []
+    );
   }
 
   async upsertGlossaryEntry(
     entry: Omit<GlossaryRecord, "uri" | "vector">
   ): Promise<GlossaryRecord | null> {
-    if (!this.client || !this.isConnected) return null;
-    const res = await this.client.callTool({
-      name: "upsert_glossary_entry",
-      arguments: { ...entry },
-    });
-    const items = res.content as { type: string; text?: string }[];
-    return items[0]?.text ? (JSON.parse(items[0].text) as GlossaryRecord) : null;
+    return this.callJsonTool<GlossaryRecord | null>(
+      "upsert_glossary_entry",
+      { ...entry },
+      null
+    );
+  }
+
+  async ingestKnowledge(params: {
+    sourceName: string;
+    sourceType?: KnowledgeSourceType;
+    textContent?: string;
+    bufferBase64?: string;
+  }): Promise<{ summary: KnowledgeDocumentSummary; glossariesAdded: number } | null> {
+    return this.callJsonTool(
+      "ingest_knowledge",
+      {
+        source_name: params.sourceName,
+        source_type: params.sourceType,
+        text_content: params.textContent,
+        buffer_base64: params.bufferBase64,
+      },
+      null
+    );
+  }
+
+  async listKnowledgeSources(): Promise<KnowledgeDocumentSummary[]> {
+    return this.callJsonTool<KnowledgeDocumentSummary[]>(
+      "list_knowledge_sources",
+      {},
+      []
+    );
+  }
+
+  async deleteKnowledgeSource(sourceId: string): Promise<number> {
+    const out = await this.callJsonTool<{ removed: number }>(
+      "delete_knowledge_source",
+      { source_id: sourceId },
+      { removed: 0 }
+    );
+    return out.removed;
+  }
+
+  async saveMemory(params: {
+    sessionId: string;
+    title: string;
+    content: string;
+    tags?: string[];
+    lang?: LangCode;
+  }): Promise<MemoryRecord | null> {
+    return this.callJsonTool<MemoryRecord | null>(
+      "save_memory",
+      {
+        session_id: params.sessionId,
+        title: params.title,
+        content: params.content,
+        tags: params.tags ?? [],
+        lang: params.lang,
+      },
+      null
+    );
+  }
+
+  async listMemories(sessionId?: string): Promise<MemoryRecord[]> {
+    return this.callJsonTool<MemoryRecord[]>(
+      "list_memories",
+      { session_id: sessionId },
+      []
+    );
+  }
+
+  async deleteMemory(memoryId: string): Promise<number> {
+    const out = await this.callJsonTool<{ removed: number }>(
+      "delete_memory",
+      { memory_id: memoryId },
+      { removed: 0 }
+    );
+    return out.removed;
   }
 
   async purgeSession(sessionId: string): Promise<number> {
-    if (!this.client || !this.isConnected) return 0;
-    const res = await this.client.callTool({
-      name: "purge_session",
-      arguments: { session_id: sessionId },
-    });
-    const items = res.content as { type: string; text?: string }[];
-    if (!items[0]?.text) return 0;
-    const parsed = JSON.parse(items[0].text) as { removed: number };
-    return parsed.removed;
+    const out = await this.callJsonTool<{ removed: number }>(
+      "purge_session",
+      { session_id: sessionId },
+      { removed: 0 }
+    );
+    return out.removed;
   }
 
   async close(): Promise<void> {

@@ -11,6 +11,16 @@ export type ParsedOpenVikingUri =
       kind: "session_turns";
       sessionId: string;
       raw: string;
+    }
+  | {
+      kind: "knowledge";
+      sourceId: string;
+      raw: string;
+    }
+  | {
+      kind: "memories";
+      memoryId?: string;
+      raw: string;
     };
 
 export function buildGlossaryUri(domain: DomainMode, dialect?: DialectHint): string {
@@ -26,6 +36,16 @@ export function buildDialectGlossaryUri(dialect: DialectHint): string {
 
 export function buildSessionTurnsUri(sessionId: string): string {
   return `viking://sessions/${encodeURIComponent(sessionId)}/turns`;
+}
+
+export function buildKnowledgeUri(sourceId: string): string {
+  return `viking://resources/knowledge/${encodeURIComponent(sourceId)}`;
+}
+
+export function buildMemoryUri(memoryId?: string): string {
+  return memoryId
+    ? `viking://memories/${encodeURIComponent(memoryId)}`
+    : `viking://memories`;
 }
 
 export function parseOpenVikingUri(uri: string): ParsedOpenVikingUri {
@@ -47,6 +67,22 @@ export function parseOpenVikingUri(uri: string): ParsedOpenVikingUri {
       kind: "glossaries",
       domain: parts[2] as DomainMode | undefined,
       dialect: parts[3] as DialectHint | undefined,
+      raw: uri,
+    };
+  }
+
+  if (parts[0] === "resources" && parts[1] === "knowledge" && parts[2]) {
+    return {
+      kind: "knowledge",
+      sourceId: decodeURIComponent(parts[2]),
+      raw: uri,
+    };
+  }
+
+  if (parts[0] === "memories") {
+    return {
+      kind: "memories",
+      memoryId: parts[1] ? decodeURIComponent(parts[1]) : undefined,
       raw: uri,
     };
   }

@@ -1,25 +1,34 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
-import path from "node:path";
 import * as lancedb from "@lancedb/lancedb";
 import {
   buildDialectGlossaryUri,
   buildGlossaryUri,
+  buildKnowledgeUri,
+  buildMemoryUri,
   buildSessionTurnsUri,
   type AppendSessionTurnInput,
   type DialectHint,
   type DomainMode,
   type GlossaryMatchSummary,
   type GlossaryRecord,
+  type KnowledgeChunkMatch,
+  type KnowledgeDocumentSummary,
+  type KnowledgeSourceType,
   type LangCode,
+  type MemoryRecord,
   type RetrieveContextInput,
   type RetrieveContextResult,
   type SessionTurnSummary,
 } from "@voice-rag/shared";
 import type { EmbeddingProvider } from "./embeddings.js";
+import { parseKnowledgeInput } from "./knowledge-ingestor.js";
 import { SEED_GLOSSARIES } from "./seed-glossaries.js";
 
 const GLOSSARIES_TABLE = "viking_glossaries";
 const TURNS_TABLE = "viking_session_turns";
+const DOCUMENTS_TABLE = "viking_documents";
+const MEMORIES_TABLE = "viking_memories";
 
 interface StoredGlossaryRow extends Record<string, unknown> {
   id: string;
@@ -47,6 +56,30 @@ interface StoredTurnRow extends Record<string, unknown> {
   vector: number[];
 }
 
+interface StoredDocumentRow extends Record<string, unknown> {
+  chunk_id: string;
+  source_id: string;
+  source_name: string;
+  source_type: KnowledgeSourceType;
+  uri: string;
+  chunk_index: number;
+  content: string;
+  created_at: number;
+  vector: number[];
+}
+
+interface StoredMemoryRow extends Record<string, unknown> {
+  memory_id: string;
+  session_id: string;
+  uri: string;
+  title: string;
+  content: string;
+  tags_json: string;
+  lang: string;
+  timestamp: number;
+  vector: number[];
+}
+
 function escapeSql(value: string): string {
   return value.replace(/'/g, "''");
 }
@@ -61,6 +94,23 @@ function tokenizeWords(text: string): string[] {
     .filter((w) => w.length >= 2);
 }
 
+function computeTextKeywordOverlap(query: string, candidateText: string): number {
+  const normQ = normalizeForMatch(query);
+  const normC = normalizeForMatch(candidateText);
+  if (!normQ || !normC) return 0;
+  if (normC.includes(normQ) || normQ.includes(normC)) return 0.95;
+
+  const qTokens = tokenizeWords(query);
+  const cSet = new Set(tokenizeWords(candidateText));
+  if (qTokens.length === 0 || cSet.size === 0) return 0;
+
+  let hits = 0;
+  for (const tok of qTokens) {
+    if (cSet.has(tok)) hits++;
+  }
+  return hits === 0 ? 0 : Math.min(0.85, hits / Math.max(1, qTokens.length));
+}
+
 function computeLexicalScore(
   sourceText: string,
   row: StoredGlossaryRow,
@@ -72,7 +122,9 @@ function computeLexicalScore(
   const primaryTerms =
     srcLang === "sin_Sinh"
       ? [row.sinhala_term]
-      : [row.tamil_standard, ...(row.tamil_dialect ? row.tamil_dialect.split("/") : [])];
+      : srcLang === "tam_Taml"
+        ? [row.tamil_standard, ...(row.tamil_dialect ? row.tamil_dialect.split("/") : [])]
+        : [row.english_alias];
 
   const secondaryTerms = [
     ...primaryTerms,
@@ -107,7 +159,10 @@ function computeLexicalScore(
     if (sourceTokens.has(tok)) hits++;
   }
   if (hits === 0) return { score: 0, matched: false };
-  const overlap = Math.min(0.75, hits / Math.max(2, Math.min(sourceTokens.size, entryTokens.length)));
+  const overlap = Math.min(
+    0.75,
+    hits / Math.max(2, Math.min(sourceTokens.size, entryTokens.length))
+  );
   return { score: overlap, matched: overlap >= 0.45 };
 }
 
@@ -117,18 +172,29 @@ function resolveTermsForDirection(
   tgtLang: LangCode,
   dialectHint: DialectHint
 ): { source_term: string; target_term: string } {
-  const prefersDialect = dialectHint !== "standard" && row.tamil_dialect.trim().length > 0;
+  const prefersDialect =
+    dialectHint !== "standard" && row.tamil_dialect.trim().length > 0;
   const tamilVariant = prefersDialect ? row.tamil_dialect : row.tamil_standard;
-  if (srcLang === "sin_Sinh" && tgtLang === "tam_Taml") {
-    return { source_term: row.sinhala_term, target_term: tamilVariant };
-  }
-  return { source_term: tamilVariant, target_term: row.sinhala_term };
+  const englishVariant = row.english_alias || row.context_note || row.sinhala_term;
+
+  const pickLang = (lang: LangCode): string => {
+    if (lang === "sin_Sinh") return row.sinhala_term;
+    if (lang === "tam_Taml") return tamilVariant;
+    return englishVariant;
+  };
+
+  return {
+    source_term: pickLang(srcLang),
+    target_term: pickLang(tgtLang),
+  };
 }
 
 export class OpenVikingStore {
   private db: lancedb.Connection | null = null;
   private glossariesTable: lancedb.Table | null = null;
   private turnsTable: lancedb.Table | null = null;
+  private documentsTable: lancedb.Table | null = null;
+  private memoriesTable: lancedb.Table | null = null;
   private glossaryCache: StoredGlossaryRow[] = [];
   private initPromise: Promise<void> | null = null;
 
@@ -161,6 +227,12 @@ export class OpenVikingStore {
       if (names.includes(TURNS_TABLE)) {
         this.turnsTable = await this.db.openTable(TURNS_TABLE);
       }
+      if (names.includes(DOCUMENTS_TABLE)) {
+        this.documentsTable = await this.db.openTable(DOCUMENTS_TABLE);
+      }
+      if (names.includes(MEMORIES_TABLE)) {
+        this.memoriesTable = await this.db.openTable(MEMORIES_TABLE);
+      }
 
       await this.purgeExpiredSessions();
     })();
@@ -187,7 +259,9 @@ export class OpenVikingStore {
     }));
   }
 
-  async upsertGlossaryEntry(entry: Omit<GlossaryRecord, "uri" | "vector"> & { uri?: string }): Promise<GlossaryRecord> {
+  async upsertGlossaryEntry(
+    entry: Omit<GlossaryRecord, "uri" | "vector"> & { uri?: string }
+  ): Promise<GlossaryRecord> {
     await this.init();
     if (!this.glossariesTable) throw new Error("Glossaries table not initialized");
 
@@ -212,6 +286,217 @@ export class OpenVikingStore {
       .map(({ vector: _vec, ...rest }) => rest);
   }
 
+  // =========================================================================
+  // Multi-Format Knowledge Ingestion (CSV, Excel, PDF, DOCX, JSON, Schemas, SQLite)
+  // =========================================================================
+  async ingestKnowledge(params: {
+    sourceName: string;
+    sourceType?: KnowledgeSourceType;
+    textContent?: string;
+    bufferBase64?: string;
+  }): Promise<{ summary: KnowledgeDocumentSummary; glossariesAdded: number }> {
+    await this.init();
+    if (!this.db) throw new Error("LanceDB not initialized");
+
+    const buffer = params.bufferBase64
+      ? Buffer.from(params.bufferBase64, "base64")
+      : undefined;
+
+    const parsed = await parseKnowledgeInput({
+      sourceName: params.sourceName,
+      sourceType: params.sourceType,
+      textContent: params.textContent,
+      buffer,
+    });
+
+    const sourceId = `doc_${crypto.randomUUID().slice(0, 12)}`;
+    const uri = buildKnowledgeUri(sourceId);
+    const createdAt = Date.now();
+
+    if (parsed.chunks.length > 0) {
+      const vectors = await this.embeddings.embedBatch(parsed.chunks);
+      const rows: StoredDocumentRow[] = parsed.chunks.map((content, idx) => ({
+        chunk_id: `${sourceId}_c${idx}`,
+        source_id: sourceId,
+        source_name: params.sourceName,
+        source_type: parsed.sourceType,
+        uri,
+        chunk_index: idx,
+        content,
+        created_at: createdAt,
+        vector: vectors[idx]!,
+      }));
+
+      if (!this.documentsTable) {
+        this.documentsTable = await this.db.createTable(DOCUMENTS_TABLE, rows);
+      } else {
+        await this.documentsTable.add(rows);
+      }
+    }
+
+    let glossariesAdded = 0;
+    for (let i = 0; i < parsed.glossaryCandidates.length; i++) {
+      const cand = parsed.glossaryCandidates[i]!;
+      await this.upsertGlossaryEntry({
+        id: `${sourceId}_g${i}`,
+        ...cand,
+      });
+      glossariesAdded++;
+    }
+
+    return {
+      summary: {
+        source_id: sourceId,
+        source_name: params.sourceName,
+        source_type: parsed.sourceType,
+        uri,
+        chunk_count: parsed.chunks.length,
+        created_at: createdAt,
+        preview: parsed.chunks[0]?.slice(0, 180) ?? "",
+      },
+      glossariesAdded,
+    };
+  }
+
+  async listKnowledgeSources(): Promise<KnowledgeDocumentSummary[]> {
+    await this.init();
+    if (!this.documentsTable) return [];
+    interface DocumentListRow {
+      source_id: string;
+      source_name: string;
+      source_type: KnowledgeSourceType;
+      uri: string;
+      chunk_index: number;
+      content: string;
+      created_at: number;
+    }
+    const rows = (await this.documentsTable
+      .query()
+      .select([
+        "source_id",
+        "source_name",
+        "source_type",
+        "uri",
+        "chunk_index",
+        "content",
+        "created_at",
+      ])
+      .toArray()) as DocumentListRow[];
+
+    const bySource = new Map<string, KnowledgeDocumentSummary>();
+    for (const r of rows) {
+      const existing = bySource.get(r.source_id);
+      if (!existing) {
+        bySource.set(r.source_id, {
+          source_id: r.source_id,
+          source_name: r.source_name,
+          source_type: r.source_type,
+          uri: r.uri,
+          chunk_count: 1,
+          created_at: r.created_at,
+          preview: r.chunk_index === 0 ? r.content.slice(0, 180) : "",
+        });
+      } else {
+        existing.chunk_count++;
+        if (r.chunk_index === 0 || !existing.preview) {
+          existing.preview = r.content.slice(0, 180);
+        }
+      }
+    }
+
+    return Array.from(bySource.values()).sort((a, b) => b.created_at - a.created_at);
+  }
+
+  async getKnowledgeDocument(sourceId: string): Promise<StoredDocumentRow[]> {
+    await this.init();
+    if (!this.documentsTable) return [];
+    const rows = (await this.documentsTable
+      .query()
+      .where(`source_id = '${escapeSql(sourceId)}'`)
+      .toArray()) as StoredDocumentRow[];
+    return rows.sort((a, b) => a.chunk_index - b.chunk_index);
+  }
+
+  async deleteKnowledgeSource(sourceId: string): Promise<number> {
+    await this.init();
+    if (!this.documentsTable) return 0;
+    const before = await this.documentsTable.countRows(
+      `source_id = '${escapeSql(sourceId)}'`
+    );
+    if (before > 0) {
+      await this.documentsTable.delete(`source_id = '${escapeSql(sourceId)}'`);
+    }
+    return before;
+  }
+
+  // =========================================================================
+  // Persistent User Input Memory (viking://memories)
+  // =========================================================================
+  async saveMemory(params: {
+    sessionId: string;
+    title: string;
+    content: string;
+    tags?: string[];
+    lang?: LangCode;
+  }): Promise<MemoryRecord> {
+    await this.init();
+    if (!this.db) throw new Error("LanceDB not initialized");
+
+    const memoryId = `mem_${crypto.randomUUID().slice(0, 12)}`;
+    const uri = buildMemoryUri(memoryId);
+    const timestamp = Date.now();
+    const tags = params.tags ?? [];
+    const vector = await this.embeddings.embed(
+      `${params.title} ${params.content} ${tags.join(" ")}`
+    );
+
+    const row: StoredMemoryRow = {
+      memory_id: memoryId,
+      session_id: params.sessionId,
+      uri,
+      title: params.title,
+      content: params.content,
+      tags_json: JSON.stringify(tags),
+      lang: params.lang ?? "",
+      timestamp,
+      vector,
+    };
+
+    if (!this.memoriesTable) {
+      this.memoriesTable = await this.db.createTable(MEMORIES_TABLE, [row]);
+    } else {
+      await this.memoriesTable.add([row]);
+    }
+
+    return toMemoryRecord(row);
+  }
+
+  async listMemories(sessionId?: string): Promise<MemoryRecord[]> {
+    await this.init();
+    if (!this.memoriesTable) return [];
+    const query = this.memoriesTable.query();
+    if (sessionId) {
+      query.where(`session_id = '${escapeSql(sessionId)}'`);
+    }
+    const rows = (await query.toArray()) as StoredMemoryRow[];
+    return rows.map(toMemoryRecord).sort((a, b) => b.timestamp - a.timestamp);
+  }
+
+  async deleteMemory(memoryId: string): Promise<number> {
+    await this.init();
+    if (!this.memoriesTable) return 0;
+    const before = await this.memoriesTable.countRows(
+      `memory_id = '${escapeSql(memoryId)}'`
+    );
+    if (before > 0) {
+      await this.memoriesTable.delete(`memory_id = '${escapeSql(memoryId)}'`);
+    }
+    return before;
+  }
+
+  // =========================================================================
+  // Unified Hybrid RAG Retrieval (Glossaries + Knowledge Docs + Memories + Turns)
+  // =========================================================================
   async retrieveContext(input: RetrieveContextInput): Promise<RetrieveContextResult> {
     const start = performance.now();
     await this.init();
@@ -220,12 +505,13 @@ export class OpenVikingStore {
     const urisQueried = [
       buildGlossaryUri(input.domain),
       buildDialectGlossaryUri(input.dialect_hint),
+      buildMemoryUri(),
       buildSessionTurnsUri(input.session_id),
     ];
 
     const queryVector = await this.embeddings.embed(input.source_text);
 
-    // 1. Glossary Hybrid Search (Vector + Exact/Token Lexical Match)
+    // 1. Glossary Hybrid Search
     const allowedDomains = new Set<DomainMode>([input.domain, "general"]);
     const allowedDialects = new Set<DialectHint>([input.dialect_hint, "standard"]);
 
@@ -307,7 +593,58 @@ export class OpenVikingStore {
       .sort((a, b) => b.score - a.score)
       .slice(0, topK);
 
-    // 2. Session Turn Memory (last N=4 chronological + semantic recall)
+    // 2. Knowledge Documents Hybrid Search
+    let knowledge_matches: KnowledgeChunkMatch[] = [];
+    if (this.documentsTable) {
+      const docCandidates = (await this.documentsTable
+        .vectorSearch(queryVector)
+        .limit(6)
+        .toArray()) as (StoredDocumentRow & { _distance?: number })[];
+
+      knowledge_matches = docCandidates
+        .map((r) => {
+          const vecScore = 1 / (1 + Math.max(0, Number(r._distance ?? 1)));
+          const lexScore = computeTextKeywordOverlap(input.source_text, r.content);
+          const score = Number((0.5 * vecScore + 0.5 * lexScore).toFixed(4));
+          return {
+            chunk_id: r.chunk_id,
+            source_id: r.source_id,
+            source_name: r.source_name,
+            source_type: r.source_type,
+            uri: r.uri,
+            content: r.content,
+            score,
+          };
+        })
+        .filter((k) => k.score >= 0.3)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 3);
+    }
+
+    // 3. Persistent User Memories Search
+    let memory_matches: MemoryRecord[] = [];
+    if (this.memoriesTable) {
+      const memCandidates = (await this.memoriesTable
+        .vectorSearch(queryVector)
+        .limit(5)
+        .toArray()) as (StoredMemoryRow & { _distance?: number })[];
+
+      memory_matches = memCandidates
+        .map((r) => {
+          const vecScore = 1 / (1 + Math.max(0, Number(r._distance ?? 1)));
+          const lexScore = computeTextKeywordOverlap(
+            input.source_text,
+            `${r.title} ${r.content}`
+          );
+          return { row: r, score: 0.5 * vecScore + 0.5 * lexScore };
+        })
+        .filter((x) => x.score >= 0.3)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 3)
+        .map((x) => toMemoryRecord(x.row));
+    }
+
+    // 4. Session Turn Memory (last N=4 chronological + semantic recall)
     let recent_turns: SessionTurnSummary[] = [];
     let semantic_turns: SessionTurnSummary[] = [];
 
@@ -343,6 +680,8 @@ export class OpenVikingStore {
 
     return {
       glossary_matches: rankedGlossaries,
+      knowledge_matches,
+      memory_matches,
       recent_turns,
       semantic_turns,
       retrieval_ms: Math.round(performance.now() - start),
@@ -435,6 +774,8 @@ export class OpenVikingStore {
   async close(): Promise<void> {
     this.glossariesTable?.close();
     this.turnsTable?.close();
+    this.documentsTable?.close();
+    this.memoriesTable?.close();
     this.db?.close();
   }
 }
@@ -455,5 +796,28 @@ function toSessionTurnSummary(row: StoredTurnRow): SessionTurnSummary {
     raw_asr_text: row.raw_asr_text,
     refined_target_text: row.refined_target_text,
     applied_glossary_ids: appliedIds,
+  };
+}
+
+function toMemoryRecord(row: StoredMemoryRow): MemoryRecord {
+  let tags: string[] = [];
+  try {
+    tags = JSON.parse(row.tags_json || "[]") as string[];
+  } catch {
+    tags = [];
+  }
+  const lang =
+    row.lang === "sin_Sinh" || row.lang === "tam_Taml" || row.lang === "eng_Latn"
+      ? row.lang
+      : undefined;
+  return {
+    memory_id: row.memory_id,
+    session_id: row.session_id,
+    uri: row.uri,
+    title: row.title,
+    content: row.content,
+    tags,
+    lang,
+    timestamp: row.timestamp,
   };
 }

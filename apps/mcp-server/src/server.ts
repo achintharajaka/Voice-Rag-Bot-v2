@@ -4,25 +4,38 @@ import {
   DomainModeSchema,
   LangCodeSchema,
   buildGlossaryUri,
+  buildMemoryUri,
   buildSessionTurnsUri,
   type DomainMode,
 } from "@voice-rag/shared";
 import { z } from "zod";
 import type { OpenVikingStore } from "./openviking-store.js";
 
+const KnowledgeSourceTypeSchema = z.enum([
+  "text",
+  "markdown",
+  "csv",
+  "excel",
+  "pdf",
+  "docx",
+  "json",
+  "schema",
+  "sqlite",
+]);
+
 export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
   const server = new McpServer({
     name: "openviking-voice-rag-mcp",
-    version: "2.0.0",
+    version: "2.1.0",
   });
 
-  // 1. retrieve_translation_context (SRS FR-4.2, FR-4.3)
+  // 1. retrieve_translation_context
   server.registerTool(
     "retrieve_translation_context",
     {
       title: "Retrieve OpenViking Translation Context",
       description:
-        "Retrieves domain glossaries, Sri Lankan regional dialect mappings, and recent conversational session turns from OpenViking Context DB.",
+        "Retrieves domain glossaries, dialect mappings, ingested knowledge docs, saved memories, and recent session turns.",
       inputSchema: {
         session_id: z.string().min(1),
         source_text: z.string().min(1),
@@ -35,24 +48,17 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
     },
     async (args) => {
       const result = await store.retrieveContext(args);
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(result),
-          },
-        ],
-      };
+      return { content: [{ type: "text", text: JSON.stringify(result) }] };
     }
   );
 
-  // 2. append_session_turn (SRS FR-4.4)
+  // 2. append_session_turn
   server.registerTool(
     "append_session_turn",
     {
       title: "Append Conversation Turn",
       description:
-        "Persists a completed translation turn into viking://sessions/{session_id}/turns for multi-turn coreference resolution.",
+        "Persists a completed translation turn into viking://sessions/{session_id}/turns.",
       inputSchema: {
         session_id: z.string().min(1),
         turn_id: z.string().min(1),
@@ -66,24 +72,17 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
     },
     async (args) => {
       const saved = await store.appendSessionTurn(args);
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(saved),
-          },
-        ],
-      };
+      return { content: [{ type: "text", text: JSON.stringify(saved) }] };
     }
   );
 
-  // 3. upsert_glossary_entry (Session Operator curation)
+  // 3. upsert_glossary_entry
   server.registerTool(
     "upsert_glossary_entry",
     {
       title: "Upsert Glossary Entry",
       description:
-        "Adds or updates a Sinhala <-> Tamil glossary mapping inside OpenViking Context DB.",
+        "Adds or updates a Sinhala / Tamil / English glossary mapping inside OpenViking Context DB.",
       inputSchema: {
         id: z.string().min(1),
         domain: DomainModeSchema,
@@ -97,18 +96,11 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
     },
     async (args) => {
       const saved = await store.upsertGlossaryEntry(args);
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(saved),
-          },
-        ],
-      };
+      return { content: [{ type: "text", text: JSON.stringify(saved) }] };
     }
   );
 
-  // 4. purge_session (SRS NFR-5 privacy purge)
+  // 4. purge_session
   server.registerTool(
     "purge_session",
     {
@@ -122,12 +114,7 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
     async ({ session_id }) => {
       const removed = await store.purgeSession(session_id);
       return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({ session_id, removed }),
-          },
-        ],
+        content: [{ type: "text", text: JSON.stringify({ session_id, removed }) }],
       };
     }
   );
@@ -145,18 +132,145 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
     },
     async ({ domain, dialect }) => {
       const items = await store.listGlossaries(domain, dialect);
+      return { content: [{ type: "text", text: JSON.stringify(items) }] };
+    }
+  );
+
+  // 6. get_session_turns
+  server.registerTool(
+    "get_session_turns",
+    {
+      title: "Get Session Turns",
+      description: "Returns persisted conversational turns for a session UUID.",
+      inputSchema: {
+        session_id: z.string().min(1),
+      },
+    },
+    async ({ session_id }) => {
+      const items = await store.getSessionTurns(session_id);
+      return { content: [{ type: "text", text: JSON.stringify(items) }] };
+    }
+  );
+
+  // 7. ingest_knowledge (CSV, Excel, PDF, DOCX, JSON, Schemas, SQLite, Text)
+  server.registerTool(
+    "ingest_knowledge",
+    {
+      title: "Ingest Multi-Format Knowledge Document",
+      description:
+        "Parses, chunks, embeds, and indexes PDF, Excel, CSV, Word, JSON, SQL/Prisma schema, SQLite DB, or plain text into OpenViking RAG.",
+      inputSchema: {
+        source_name: z.string().min(1),
+        source_type: KnowledgeSourceTypeSchema.optional(),
+        text_content: z.string().optional(),
+        buffer_base64: z.string().optional(),
+      },
+    },
+    async (args) => {
+      const res = await store.ingestKnowledge({
+        sourceName: args.source_name,
+        sourceType: args.source_type,
+        textContent: args.text_content,
+        bufferBase64: args.buffer_base64,
+      });
+      return { content: [{ type: "text", text: JSON.stringify(res) }] };
+    }
+  );
+
+  // 8. list_knowledge_sources
+  server.registerTool(
+    "list_knowledge_sources",
+    {
+      title: "List Ingested Knowledge Sources",
+      description: "Lists all ingested documents, tables, schemas, and files in OpenViking.",
+      inputSchema: {},
+    },
+    async () => {
+      const items = await store.listKnowledgeSources();
+      return { content: [{ type: "text", text: JSON.stringify(items) }] };
+    }
+  );
+
+  // 9. delete_knowledge_source
+  server.registerTool(
+    "delete_knowledge_source",
+    {
+      title: "Delete Knowledge Source",
+      description: "Removes an ingested knowledge source and its vector chunks from LanceDB.",
+      inputSchema: {
+        source_id: z.string().min(1),
+      },
+    },
+    async ({ source_id }) => {
+      const removed = await store.deleteKnowledgeSource(source_id);
       return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(items),
-          },
-        ],
+        content: [{ type: "text", text: JSON.stringify({ source_id, removed }) }],
       };
     }
   );
 
-  // Exposed Resource 1: viking://resources/glossaries/{domain}
+  // 10. save_memory
+  server.registerTool(
+    "save_memory",
+    {
+      title: "Save Persistent User Memory",
+      description:
+        "Saves a pinned user utterance, preference, or domain note to long-term semantic memory.",
+      inputSchema: {
+        session_id: z.string().min(1),
+        title: z.string().min(1),
+        content: z.string().min(1),
+        tags: z.array(z.string()).optional().default([]),
+        lang: LangCodeSchema.optional(),
+      },
+    },
+    async (args) => {
+      const saved = await store.saveMemory({
+        sessionId: args.session_id,
+        title: args.title,
+        content: args.content,
+        tags: args.tags,
+        lang: args.lang,
+      });
+      return { content: [{ type: "text", text: JSON.stringify(saved) }] };
+    }
+  );
+
+  // 11. list_memories
+  server.registerTool(
+    "list_memories",
+    {
+      title: "List Saved Memories",
+      description: "Lists persistent user memories optionally filtered by session UUID.",
+      inputSchema: {
+        session_id: z.string().optional(),
+      },
+    },
+    async ({ session_id }) => {
+      const items = await store.listMemories(session_id);
+      return { content: [{ type: "text", text: JSON.stringify(items) }] };
+    }
+  );
+
+  // 12. delete_memory
+  server.registerTool(
+    "delete_memory",
+    {
+      title: "Delete Saved Memory",
+      description: "Deletes a saved user memory by memory_id.",
+      inputSchema: {
+        memory_id: z.string().min(1),
+      },
+    },
+    async ({ memory_id }) => {
+      const removed = await store.deleteMemory(memory_id);
+      return {
+        content: [{ type: "text", text: JSON.stringify({ memory_id, removed }) }],
+      };
+    }
+  );
+
+  // Resources
   server.registerResource(
     "openviking-glossaries",
     new ResourceTemplate("viking://resources/glossaries/{domain}", {
@@ -172,7 +286,7 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
     }),
     {
       title: "OpenViking Domain Glossaries",
-      description: "Sinhala <-> Tamil domain terminology glossaries in OpenViking DB",
+      description: "Sinhala / Tamil / English domain terminology glossaries in OpenViking DB",
       mimeType: "application/json",
     },
     async (uri, variables) => {
@@ -190,7 +304,6 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
     }
   );
 
-  // Exposed Resource 2: viking://sessions/{session_id}/turns
   server.registerResource(
     "openviking-session-turns",
     new ResourceTemplate("viking://sessions/{session_id}/turns", {
@@ -210,6 +323,62 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
             uri: buildSessionTurnsUri(sessionId) || uri.href,
             mimeType: "application/json",
             text: JSON.stringify(turns, null, 2),
+          },
+        ],
+      };
+    }
+  );
+
+  server.registerResource(
+    "openviking-knowledge",
+    new ResourceTemplate("viking://resources/knowledge/{source_id}", {
+      list: async () => {
+        const docs = await store.listKnowledgeSources();
+        return {
+          resources: docs.map((d) => ({
+            uri: d.uri,
+            name: d.source_name,
+            mimeType: "application/json",
+          })),
+        };
+      },
+    }),
+    {
+      title: "OpenViking Ingested Knowledge",
+      description: "Indexed documents, spreadsheets, schemas, and databases",
+      mimeType: "application/json",
+    },
+    async (uri, variables) => {
+      const sourceId = String(variables.source_id ?? "");
+      const chunks = await store.getKnowledgeDocument(sourceId);
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: "application/json",
+            text: JSON.stringify(chunks, null, 2),
+          },
+        ],
+      };
+    }
+  );
+
+  server.registerResource(
+    "openviking-memories",
+    buildMemoryUri(),
+    {
+      title: "OpenViking Saved User Memories",
+      description: "Persistent user-saved phrases, corrections, and preferences",
+      mimeType: "application/json",
+    },
+    async (uri) => {
+      const items = await store.listMemories();
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: "application/json",
+            text: JSON.stringify(items, null, 2),
           },
         ],
       };

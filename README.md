@@ -1,62 +1,41 @@
-# Bidirectional Sinhala ↔ Tamil Voice RAG Translation System
+# Voice RAG AI — Sinhala ↔ Tamil ↔ English Voice RAG Translation System
 
-A **100% open-source, zero-Python-runtime, local-first** real-time voice-to-voice translation platform between **Sinhala (`sin_Sinh`)** and **Tamil (`tam_Taml`)**, built around the Model Context Protocol (MCP), OpenViking Context DB (`@lancedb/lancedb`), `sherpa-onnx-node`, `@huggingface/transformers`, `whisper.cpp`, and `Ollama` / `llama.cpp`.
+A real-time, **open-source**, **local-first + bring-your-own-API** voice-to-voice RAG translation workstation supporting **Sinhala (`sin_Sinh`)**, **Tamil (`tam_Taml`)**, and **English (`eng_Latn`)** with **Male & Female** offline neural voices, **Material Design 3** (Dark & Light themes, mobile-responsive), real-time **FFT beat/bass/frequency audio visualization**, **persistent user memories**, and **multi-format knowledge ingestion** (PDF, Excel `.xlsx`, CSV, Word `.docx`, SQL/Prisma schemas, JSON, SQLite databases, Markdown, and plain text).
 
-## Architecture & Open-Source Stack Choices
+## Key Capabilities
 
-| Layer | Implementation | License | Notes / Alternatives Applied |
-| :--- | :--- | :--- | :--- |
-| **Client UI & Audio** | React 19 + Vite + TypeScript + `AudioWorkletNode` | MIT | WebRTC `echoCancellation: true` + `capture-worklet.js` (16kHz Int16 PCM) + `playback-worklet.js` (lock-free circular buffer with instant barge-in reset). |
-| **Voice Orchestrator** | Node.js v22 + TypeScript + Fastify + `@fastify/websocket` | MIT | `VoiceSessionOrchestrator` with `TransformStream` clause chunking and full-duplex barge-in. |
-| **VAD** | `sherpa-onnx-node` (`silero_vad.onnx`) | Apache-2.0 | Selected over `@ricky0123/vad-node` (`onnxruntime-node@^1.14.0`) to eliminate native `onnxruntime-node@1.30.0` conflicts with `@huggingface/transformers` on Node 22. |
-| **ASR** | `whisper.cpp` HTTP Server (`:8081` / `:8082`) + ONNX fallback | MIT | Supports pre-quantized GGML (`ceylonailabs/whisper-small-sinhala-ggml`, `Pomni/whisper-tamil-small-ggml-allquants`) for 6GB GPUs or conversion of `kasunw/whisper-large-v3-sinhala` & `santhakumar/whisper-tamil` via `scripts/convert-large-whisper.sh`. |
-| **MCP + Context DB** | `@modelcontextprotocol/sdk` + `@lancedb/lancedb` + `Xenova/bge-m3` | MIT / Apache-2.0 | Hybrid vector + lexical retrieval over `viking://resources/glossaries/...` and `viking://sessions/{id}/turns` with 24h TTL & explicit purge. |
-| **Baseline NMT** | `@huggingface/transformers` (`Xenova/nllb-200-distilled-600M` q8) | CC-BY-NC-4.0 / Apache-2.0 | Runs concurrently (`Promise.all`) with MCP RAG retrieval. |
-| **LLM Refinement** | `Ollama` (`qwen2.5:3b`/`7b`) or `llama.cpp` (`llama-server`) | MIT / Apache-2.0 | Enforces 800ms first-token circuit breaker falling back directly to NLLB-200 baseline draft. |
-| **TTS Engine** | `sherpa-onnx-node` + `piper-phonemize-node` | Apache-2.0 / MIT / GPL-3.0 | **Sinhala:** `chan4lk/piper-tts-sinhala` (MIT Piper VITS ONNX, since Meta MMS-TTS lacks `sin`). **Tamil:** `willwade/mms-tts-multilingual-models-onnx/tam` (`facebook/mms-tts-tam` ONNX). |
-
-## Workspace Structure
-
-- `packages/shared` — Shared protocol types, WebSocket Zod schemas, binary audio frame codecs (`[seq][sampleRate][Float32 PCM]`), WAV encoder, OpenViking URI parser.
-- `apps/mcp-server` — Standalone MCP Server (`stdio` and `StreamableHTTPServerTransport` at `:3333/mcp`) backed by embedded LanceDB (`viking_glossaries`, `viking_session_turns`) and `Xenova/bge-m3` embeddings.
-- `apps/orchestrator` — Fastify + WebSocket `VoiceSessionOrchestrator` managing Silero VAD, `whisper.cpp` ASR, parallel MCP + NLLB-200 execution, Ollama / `llama.cpp` refinement, clause `TransformStream`, and `sherpa-onnx-node` TTS.
-- `apps/web` — React 19 + Vite UI with dual-channel/auto-detect controls, `AudioWorklet` capture/playback, live RAG glossary chips, TTFA latency telemetry, and OpenViking glossary curator.
-- `scripts/` — Zero-Python model downloader (`setup-models.mjs`), unified dev runner (`start-dev.mjs`), and large-model conversion helper (`convert-large-whisper.sh`).
+1. **Flexible AI Engine Switcher (Local & Cloud APIs):**
+   - **Local / Zero-API:** `Ollama` (dynamic `/api/tags` discovery), `llama.cpp` server (`llama-server`), or `Local NLLB-200 ONNX Only`.
+   - **Cloud APIs (Bring Your Own API Key & Model):** **Google Gemini**, **Anthropic Claude**, **OpenAI**, **xAI Grok**, and **Custom OpenAI-Compatible** (OpenRouter, Groq, DeepSeek, LM Studio, vLLM) — switchable live in the UI with live model discovery.
+2. **Trilingual Support + Male & Female Voices (`sherpa-onnx-node` + `piper-phonemize-node`):**
+   - **Sinhala:** Female (`chan4lk/piper-tts-sinhala`, MIT) & Male (`intellisr/sinhala-tts-piper-v1`, GPL-3.0).
+   - **Tamil:** Female (`Jeyaram-K/piper-tamil-voices` HemaLatha / MMS-TTS fallback) & Male (`Jeyaram-K/piper-tamil-voices` ValluvarNeural).
+   - **English:** Female (`speaches-ai/piper-en_US-amy-medium`) & Male (`speaches-ai/piper-en_US-ryan-medium`).
+3. **Multi-Format Knowledge Ingestion & Persistent Memory (`@lancedb/lancedb` + `Xenova/bge-m3`):**
+   - Ingest **PDF** (`pdf-parse`), **Excel `.xlsx`** (`exceljs`), **CSV/TSV** (`csv-parse`), **Word `.docx`** (`mammoth`), **SQLite `.db`/`.sqlite`** (`node:sqlite`), **SQL/Prisma/YAML Schemas**, **JSON**, and **Text/Markdown** into OpenViking `viking://resources/knowledge/...`.
+   - Save and manage persistent user notes and pinned turns in `viking://memories` alongside session turn history.
+4. **Audio-Reactive Material Design 3 UI (`apps/web`):**
+   - Web Audio `AnalyserNode` driving a 60fps `<canvas>` visualizer (Orb, Spectrum Bars, Wave Ribbon) synced to bass beats, vocal mids, and highs for both microphone input and AI TTS playback.
+   - Material Design 3 Light & Dark themes and responsive mobile navigation.
 
 ## Quick Start
 
 ```bash
-# 1. Install workspace dependencies
+# 1. Install dependencies & build all packages
 pnpm install
-
-# 2. Build packages
 pnpm build
 
-# 3. Download core VAD + Sinhala & Tamil ONNX TTS models (~210 MB)
-node scripts/setup-models.mjs --core
+# 2. Download core VAD/TTS + all 6 Male/Female voices + ASR + HF ONNX models
+node scripts/setup-models.mjs --all
 
-# Optional: also download prebuilt whisper.cpp binary + GGML models (~480 MB)
-# and warm HuggingFace BGE-M3 + NLLB-200 ONNX caches (~1.2 GB)
-node scripts/setup-models.mjs --asr --hf
+# Or download only the 6 Male/Female voices (~315 MB):
+node scripts/setup-models.mjs --voices
 
-# 4. Run tests across all workspace packages
+# 3. Run unit tests across all packages
 pnpm test
 
-# 5. Start full stack (Orchestrator :3000 + MCP stdio + React UI :5173 + whisper.cpp if installed)
+# 4. Launch full stack (Orchestrator :3456, MCP stdio, whisper.cpp :8081/:8082, UI :4173)
 pnpm dev
 ```
 
-### Optional Local LLM Server (Ollama or llama.cpp)
-
-```bash
-# Using Ollama (6GB VRAM friendly: qwen2.5:3b-instruct-q4_K_M; 16GB+ VRAM: qwen2.5:7b-instruct-q4_K_M)
-ollama pull qwen2.5:3b-instruct-q4_K_M
-```
-
-If Ollama or `llama.cpp` is not running, the orchestrator's 800ms circuit breaker automatically routes the `NLLB-200` translation directly to `sherpa-onnx` TTS.
-
-### Docker Compose Deployment
-
-```bash
-docker compose up --build
-```
+Open **http://127.0.0.1:4173**.
