@@ -11,7 +11,10 @@ import {
   PROVIDER_CATALOG,
   type AiProviderId,
   type AiRuntimeConfig,
+  type AuthSessionResponse,
+  type AuthUser,
   type ChannelMode,
+  type ConversationSessionSummary,
   type DialectHint,
   type DomainMode,
   type GlossaryRecord,
@@ -19,16 +22,22 @@ import {
   type LangCode,
   type LatencyMetrics,
   type MemoryRecord,
+  type SavedConversationTurn,
   type ServerControlEvent,
   type SubsystemHealth,
+  type UserPreferences,
   type VoiceGender,
 } from "@voice-rag/shared";
+import { AccountModal } from "./components/AccountModal.js";
+import { AuthScreen } from "./components/AuthScreen.js";
 import { BrandIcon } from "./components/BrandIcon.js";
 import { MemoryView } from "./components/MemoryView.js";
 import { ModelsView } from "./components/ModelsView.js";
 import { StudioView } from "./components/StudioView.js";
 import { VoiceWebSocketClient, type SessionSettings } from "./lib/audio-client.js";
 import type { AppTab, ConversationTurn } from "./lib/ui-types.js";
+
+const AUTH_TOKEN_KEY = "voicerag.authToken.v1";
 
 function createUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -74,6 +83,32 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
+function toConversationTurn(saved: SavedConversationTurn): ConversationTurn {
+  return {
+    turnId: saved.turnId,
+    srcLang: saved.srcLang,
+    tgtLang: saved.tgtLang,
+    sourceText: saved.sourceText,
+    confidence: saved.confidence,
+    targetText: saved.targetText,
+    baselineDraft: saved.baselineDraft,
+    isFinal: true,
+    appliedGlossaries: saved.appliedGlossaries ?? [],
+    appliedKnowledge: saved.appliedKnowledge ?? [],
+    appliedMemories: saved.appliedMemories ?? [],
+    metrics: saved.metrics,
+    timestamp: saved.timestamp,
+  };
+}
+
+function getUserInitials(user: AuthUser): string {
+  const parts = (user.displayName || user.email).trim().split(/\s+/);
+  if (parts.length >= 2) {
+    return `${parts[0]![0] ?? ""}${parts[1]![0] ?? ""}`.toUpperCase();
+  }
+  return (user.displayName || user.email).slice(0, 2).toUpperCase();
+}
+
 export function App() {
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     const saved =
@@ -90,9 +125,20 @@ export function App() {
     localStorage.setItem("voicerag.theme", theme);
   }, [theme]);
 
+  // Auth State
+  const [authToken, setAuthToken] = useState<string | null>(() =>
+    localStorage.getItem(AUTH_TOKEN_KEY)
+  );
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [googleOAuthEnabled, setGoogleOAuthEnabled] = useState(false);
+  const [initialAuthError, setInitialAuthError] = useState<string | null>(null);
+  const [showAccountModal, setShowAccountModal] = useState(false);
+
   const [activeTab, setActiveTab] = useState<AppTab>("studio");
   const [connected, setConnected] = useState(false);
   const [sessionId, setSessionId] = useState<string>(() => createUuid());
+  const [savedSessions, setSavedSessions] = useState<ConversationSessionSummary[]>([]);
 
   const [speakerRole, setSpeakerRole] = useState<LangCode>("sin_Sinh");
   const [targetLang, setTargetLang] = useState<LangCode>("tam_Taml");
@@ -102,6 +148,8 @@ export function App() {
   const [voiceGender, setVoiceGender] = useState<VoiceGender>("female");
   const [ttsEnabled, setTtsEnabled] = useState(true);
   const [halfDuplexGuard, setHalfDuplexGuard] = useState(false);
+  const [autoLearnEnabled, setAutoLearnEnabled] = useState(true);
+  const prefsHydratedRef = useRef(false);
 
   const [micActive, setMicActive] = useState(false);
   const [vadSpeaking, setVadSpeaking] = useState(false);
@@ -181,6 +229,7 @@ export function App() {
       dialect,
       voiceGender,
       ttsEnabled,
+      autoLearnEnabled,
       aiConfig: activeAiConfig,
     }),
     [
@@ -192,101 +241,366 @@ export function App() {
       dialect,
       voiceGender,
       ttsEnabled,
+      autoLearnEnabled,
       activeAiConfig,
     ]
   );
+  const latestSessionConfigRef = useRef(sessionConfig);
+  latestSessionConfigRef.current = sessionConfig;
 
   const showToast = useCallback((msg: string) => {
     setStatusToast(msg);
-    window.setTimeout(() => setStatusToast(null), 2800);
+    window.setTimeout(() => setStatusToast(null), 3000);
   }, []);
 
-  const handleServerEvent = useCallback((evt: ServerControlEvent) => {
-    switch (evt.type) {
-      case "vad_state":
-        setVadSpeaking(evt.state === "speaking");
-        setVadRms(evt.rms ?? 0);
-        break;
+  const clearAuthState = useCallback(() => {
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+    setAuthToken(null);
+    setAuthUser(null);
+    setConnected(false);
+    setShowAccountModal(false);
+    setTurns([]);
+    setSavedSessions([]);
+    prefsHydratedRef.current = false;
+  }, []);
 
-      case "system_status":
-        setHealth(evt.services);
-        break;
+  const authFetch = useCallback(
+    async (input: string, init: RequestInit = {}): Promise<Response> => {
+      const headers = new Headers(init.headers);
+      if (authToken) {
+        headers.set("Authorization", `Bearer ${authToken}`);
+      }
+      const res = await fetch(input, { ...init, headers });
+      if (res.status === 401) {
+        clearAuthState();
+      }
+      return res;
+    },
+    [authToken, clearAuthState]
+  );
 
-      case "transcript_source":
-        setTurns((prev) => {
-          const existing = prev.find((t) => t.turnId === evt.turnId);
-          if (existing) {
-            return prev.map((t) =>
+  // Verify stored token or handle Google OAuth callback params on startup
+  useEffect(() => {
+    let active = true;
+    const bootstrapAuth = async () => {
+      const params = new URLSearchParams(window.location.search);
+      const urlToken = params.get("auth_token");
+      const urlError = params.get("auth_error");
+      if (urlToken || urlError) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+      if (urlError && active) {
+        setInitialAuthError(`Gmail login error: ${urlError}`);
+      }
+
+      const candidateToken = urlToken || localStorage.getItem(AUTH_TOKEN_KEY);
+      if (urlToken) {
+        localStorage.setItem(AUTH_TOKEN_KEY, urlToken);
+        if (active) setAuthToken(urlToken);
+      }
+
+      try {
+        const cfgRes = await fetch("/api/auth/config");
+        if (cfgRes.ok && active) {
+          const cfg = (await cfgRes.json()) as { googleOAuthEnabled?: boolean };
+          setGoogleOAuthEnabled(Boolean(cfg.googleOAuthEnabled));
+        }
+
+        if (candidateToken) {
+          const meRes = await fetch("/api/auth/me", {
+            headers: { Authorization: `Bearer ${candidateToken}` },
+          });
+          if (meRes.ok && active) {
+            const me = (await meRes.json()) as {
+              user: AuthUser;
+              googleOAuthEnabled?: boolean;
+            };
+            setAuthUser(me.user);
+            if (typeof me.googleOAuthEnabled === "boolean") {
+              setGoogleOAuthEnabled(me.googleOAuthEnabled);
+            }
+          } else if (active) {
+            localStorage.removeItem(AUTH_TOKEN_KEY);
+            setAuthToken(null);
+            setAuthUser(null);
+          }
+        }
+      } catch {
+        // orchestrator offline yet; let retry on login
+      } finally {
+        if (active) setAuthChecking(false);
+      }
+    };
+
+    void bootstrapAuth();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleAuthenticated = (session: AuthSessionResponse) => {
+    localStorage.setItem(AUTH_TOKEN_KEY, session.token);
+    setAuthToken(session.token);
+    setAuthUser(session.user);
+    setGoogleOAuthEnabled(session.googleOAuthEnabled);
+    setInitialAuthError(null);
+    setBannerError(null);
+    showToast(`Signed in as ${session.user.email}`);
+  };
+
+  const loadConversations = useCallback(async (restoreLatest = false) => {
+    try {
+      const res = await authFetch("/api/conversations");
+      if (!res.ok) return;
+      const data = (await res.json()) as { sessions: ConversationSessionSummary[] };
+      const list = data.sessions ?? [];
+      setSavedSessions(list);
+      if (restoreLatest && list.length > 0) {
+        const latest = list[0]!;
+        const turnsRes = await authFetch(`/api/conversations/${latest.sessionId}`);
+        if (turnsRes.ok) {
+          const tData = (await turnsRes.json()) as { turns: SavedConversationTurn[] };
+          setSessionId(latest.sessionId);
+          setSpeakerRole(latest.srcLang);
+          setTargetLang(latest.tgtLang);
+          setTurns((tData.turns ?? []).map(toConversationTurn));
+        }
+      }
+    } catch {
+      // ignore offline
+    }
+  }, [authFetch]);
+
+  const loadKnowledgeAndMemories = useCallback(async () => {
+    try {
+      const [kRes, mRes] = await Promise.all([
+        authFetch("/api/knowledge"),
+        authFetch("/api/memories"),
+      ]);
+      if (kRes.ok) {
+        const kd = (await kRes.json()) as { items: KnowledgeDocumentSummary[] };
+        setKnowledgeDocs(kd.items ?? []);
+      }
+      if (mRes.ok) {
+        const md = (await mRes.json()) as { items: MemoryRecord[] };
+        setMemories(md.items ?? []);
+      }
+    } catch {
+      // ignore offline
+    }
+  }, [authFetch]);
+
+  const loadGlossaries = useCallback(async () => {
+    try {
+      const res = await authFetch("/api/glossaries");
+      if (!res.ok) return;
+      const data = (await res.json()) as { items: GlossaryRecord[] };
+      setGlossaries(data.items ?? []);
+    } catch {
+      // ignore offline
+    }
+  }, [authFetch]);
+
+  // Hydrate all saved conversations, preferences, memories, docs, and glossaries when logged in
+  useEffect(() => {
+    if (!authToken || !authUser) return;
+    let active = true;
+
+    const hydrateWorkspace = async () => {
+      try {
+        const prefsRes = await authFetch("/api/preferences");
+        if (prefsRes.ok && active) {
+          const { preferences: p } = (await prefsRes.json()) as {
+            preferences?: UserPreferences;
+          };
+          if (p) {
+            if (p.theme === "light" || p.theme === "dark") setTheme(p.theme);
+            if (p.speakerRole) setSpeakerRole(p.speakerRole);
+            if (p.targetLang) setTargetLang(p.targetLang);
+            if (p.channelMode) setChannelMode(p.channelMode);
+            if (p.domain) setDomain(p.domain);
+            if (p.dialect) setDialect(p.dialect);
+            if (p.voiceGender) setVoiceGender(p.voiceGender);
+            if (typeof p.ttsEnabled === "boolean") setTtsEnabled(p.ttsEnabled);
+            if (typeof p.halfDuplexGuard === "boolean") {
+              setHalfDuplexGuard(p.halfDuplexGuard);
+            }
+            if (typeof p.autoLearnEnabled === "boolean") {
+              setAutoLearnEnabled(p.autoLearnEnabled);
+            }
+          }
+        }
+      } catch {
+        // ignore
+      } finally {
+        if (active) prefsHydratedRef.current = true;
+      }
+
+      await Promise.all([
+        loadConversations(true),
+        loadKnowledgeAndMemories(),
+        loadGlossaries(),
+      ]);
+    };
+
+    void hydrateWorkspace();
+    return () => {
+      active = false;
+    };
+  }, [authToken, authUser, authFetch, loadConversations, loadKnowledgeAndMemories, loadGlossaries]);
+
+  // Persist user studio preferences locally to backend
+  useEffect(() => {
+    if (!authToken || !authUser || !prefsHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      void authFetch("/api/preferences", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          theme,
+          speakerRole,
+          targetLang,
+          channelMode,
+          domain,
+          dialect,
+          voiceGender,
+          ttsEnabled,
+          halfDuplexGuard,
+          autoLearnEnabled,
+        } satisfies UserPreferences),
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    authToken,
+    authUser,
+    authFetch,
+    theme,
+    speakerRole,
+    targetLang,
+    channelMode,
+    domain,
+    dialect,
+    voiceGender,
+    ttsEnabled,
+    halfDuplexGuard,
+    autoLearnEnabled,
+  ]);
+
+  useEffect(() => {
+    if (!authToken || !authUser) return;
+    if (activeTab === "memory") {
+      void loadKnowledgeAndMemories();
+      void loadGlossaries();
+    }
+  }, [authToken, authUser, activeTab, loadKnowledgeAndMemories, loadGlossaries]);
+
+  const handleServerEvent = useCallback(
+    (evt: ServerControlEvent) => {
+      switch (evt.type) {
+        case "vad_state":
+          setVadSpeaking(evt.state === "speaking");
+          setVadRms(evt.rms ?? 0);
+          break;
+
+        case "system_status":
+          setHealth(evt.services);
+          break;
+
+        case "transcript_source":
+          setTurns((prev) => {
+            const existing = prev.find((t) => t.turnId === evt.turnId);
+            if (existing) {
+              return prev.map((t) =>
+                t.turnId === evt.turnId
+                  ? {
+                      ...t,
+                      sourceText: evt.text,
+                      confidence: evt.confidence,
+                      srcLang: evt.srcLang,
+                      tgtLang: evt.tgtLang,
+                    }
+                  : t
+              );
+            }
+            return [
+              {
+                turnId: evt.turnId,
+                srcLang: evt.srcLang,
+                tgtLang: evt.tgtLang,
+                sourceText: evt.text,
+                confidence: evt.confidence,
+                targetText: "",
+                isFinal: false,
+                appliedGlossaries: [],
+                appliedKnowledge: [],
+                appliedMemories: [],
+                timestamp: evt.timestamp,
+              },
+              ...prev,
+            ];
+          });
+          break;
+
+        case "transcript_target_delta":
+          setTurns((prev) =>
+            prev.map((t) =>
               t.turnId === evt.turnId
                 ? {
                     ...t,
-                    sourceText: evt.text,
-                    confidence: evt.confidence,
-                    srcLang: evt.srcLang,
-                    tgtLang: evt.tgtLang,
+                    targetText: evt.accumulated,
+                    baselineDraft: evt.baselineDraft ?? t.baselineDraft,
+                    isFinal: evt.isFinal,
+                    fallbackUsed: evt.fallbackUsed ?? t.fallbackUsed,
+                    appliedGlossaries: evt.appliedGlossaries ?? t.appliedGlossaries,
+                    appliedKnowledge: evt.appliedKnowledge ?? t.appliedKnowledge,
+                    appliedMemories: evt.appliedMemories ?? t.appliedMemories,
                   }
                 : t
-            );
-          }
-          return [
-            {
-              turnId: evt.turnId,
-              srcLang: evt.srcLang,
-              tgtLang: evt.tgtLang,
-              sourceText: evt.text,
-              confidence: evt.confidence,
-              targetText: "",
-              isFinal: false,
-              appliedGlossaries: [],
-              appliedKnowledge: [],
-              appliedMemories: [],
-              timestamp: evt.timestamp,
-            },
-            ...prev,
-          ];
-        });
-        break;
+            )
+          );
+          break;
 
-      case "transcript_target_delta":
-        setTurns((prev) =>
-          prev.map((t) =>
-            t.turnId === evt.turnId
-              ? {
-                  ...t,
-                  targetText: evt.accumulated,
-                  baselineDraft: evt.baselineDraft ?? t.baselineDraft,
-                  isFinal: evt.isFinal,
-                  fallbackUsed: evt.fallbackUsed ?? t.fallbackUsed,
-                  appliedGlossaries: evt.appliedGlossaries ?? t.appliedGlossaries,
-                  appliedKnowledge: evt.appliedKnowledge ?? t.appliedKnowledge,
-                  appliedMemories: evt.appliedMemories ?? t.appliedMemories,
-                }
-              : t
-          )
-        );
-        break;
+        case "latency_metrics":
+          setLastMetrics(evt);
+          setTurns((prev) =>
+            prev.map((t) => (t.turnId === evt.turnId ? { ...t, metrics: evt } : t))
+          );
+          void loadConversations(false);
+          break;
 
-      case "latency_metrics":
-        setLastMetrics(evt);
-        setTurns((prev) =>
-          prev.map((t) => (t.turnId === evt.turnId ? { ...t, metrics: evt } : t))
-        );
-        break;
+        case "self_update_learned":
+          setMemories((prev) => {
+            if (prev.some((m) => m.memory_id === evt.memory.memory_id)) return prev;
+            return [evt.memory, ...prev];
+          });
+          showToast(`System self-updated RAG memory: "${evt.memory.title}"`);
+          break;
 
-      case "session_cleared":
-        setTurns([]);
-        setLastMetrics(null);
-        break;
+        case "session_cleared":
+          setTurns([]);
+          setLastMetrics(null);
+          void loadConversations(false);
+          break;
 
-      case "error":
-        setBannerError(`${evt.code}: ${evt.message}`);
-        break;
-    }
-  }, []);
+        case "error":
+          setBannerError(`${evt.code}: ${evt.message}`);
+          break;
+      }
+    },
+    [loadConversations, showToast]
+  );
 
+  // Authenticated WebSocket Connection
   useEffect(() => {
+    if (!authToken || !authUser) {
+      return;
+    }
+
     const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${wsProtocol}//${window.location.host}/ws`;
+    const wsUrl = `${wsProtocol}//${window.location.host}/ws?token=${encodeURIComponent(
+      authToken
+    )}`;
     let cancelled = false;
     let connecting = false;
     let retryTimer: number | undefined;
@@ -329,7 +643,7 @@ export function App() {
       clearRetry();
       connecting = true;
       try {
-        await client.connect(wsUrl, sessionConfig);
+        await client.connect(wsUrl, latestSessionConfigRef.current);
       } catch (err) {
         if (cancelled) return;
         attempt++;
@@ -349,9 +663,9 @@ export function App() {
       cancelled = true;
       clearRetry();
       client.disconnect(true);
+      clientRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [handleServerEvent]);
+  }, [handleServerEvent, authToken, authUser]);
 
   useEffect(() => {
     clientRef.current?.sendSessionConfig(sessionConfig);
@@ -360,48 +674,6 @@ export function App() {
   useEffect(() => {
     clientRef.current?.setHalfDuplexGuard(halfDuplexGuard);
   }, [halfDuplexGuard]);
-
-  const loadKnowledgeAndMemories = useCallback(async () => {
-    try {
-      const [kRes, mRes] = await Promise.all([
-        fetch("/api/knowledge"),
-        fetch("/api/memories"),
-      ]);
-      if (kRes.ok) {
-        const kd = (await kRes.json()) as { items: KnowledgeDocumentSummary[] };
-        setKnowledgeDocs(kd.items ?? []);
-      }
-      if (mRes.ok) {
-        const md = (await mRes.json()) as { items: MemoryRecord[] };
-        setMemories(md.items ?? []);
-      }
-    } catch {
-      // ignore offline
-    }
-  }, []);
-
-  const loadGlossaries = useCallback(async () => {
-    try {
-      const res = await fetch("/api/glossaries");
-      if (!res.ok) return;
-      const data = (await res.json()) as { items: GlossaryRecord[] };
-      setGlossaries(data.items ?? []);
-    } catch {
-      // ignore offline
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadKnowledgeAndMemories();
-    void loadGlossaries();
-  }, [loadKnowledgeAndMemories, loadGlossaries]);
-
-  useEffect(() => {
-    if (activeTab === "memory") {
-      void loadKnowledgeAndMemories();
-      void loadGlossaries();
-    }
-  }, [activeTab, loadKnowledgeAndMemories, loadGlossaries]);
 
   const getAnalysers = useCallback(
     () =>
@@ -458,9 +730,28 @@ export function App() {
     clientRef.current?.speakText(trimmed, lang, voiceGender);
   };
 
+  const handleSelectSession = async (targetSessId: string) => {
+    const res = await authFetch(`/api/conversations/${targetSessId}`);
+    if (!res.ok) return;
+    const data = (await res.json()) as { turns: SavedConversationTurn[] };
+    const meta = savedSessions.find((s) => s.sessionId === targetSessId);
+    setSessionId(targetSessId);
+    if (meta) {
+      setSpeakerRole(meta.srcLang);
+      setTargetLang(meta.tgtLang);
+    }
+    setTurns((data.turns ?? []).map(toConversationTurn));
+  };
+
+  const handleNewSession = () => {
+    setSessionId(createUuid());
+    setTurns([]);
+    setLastMetrics(null);
+  };
+
   const handlePinTurnMemory = async (turn: ConversationTurn) => {
     try {
-      const res = await fetch("/api/memories", {
+      const res = await authFetch("/api/memories", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -472,6 +763,7 @@ export function App() {
         }),
       });
       if (res.ok) {
+        await loadKnowledgeAndMemories();
         showToast("Saved turn to persistent OpenViking memory.");
       }
     } catch {
@@ -500,7 +792,7 @@ export function App() {
     setFetchingModels(true);
     setAiCheckMessage(null);
     try {
-      const res = await fetch("/api/ai/models", {
+      const res = await authFetch("/api/ai/models", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -542,7 +834,7 @@ export function App() {
   };
 
   const handleSaveAiConfig = async () => {
-    const res = await fetch("/api/ai/config", {
+    const res = await authFetch("/api/ai/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(activeAiConfig),
@@ -562,7 +854,7 @@ export function App() {
     try {
       for (const file of Array.from(files)) {
         const bufferBase64 = await fileToBase64(file);
-        const res = await fetch("/api/knowledge/ingest", {
+        const res = await authFetch("/api/knowledge/ingest", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -586,7 +878,7 @@ export function App() {
   const handleIngestPastedText = async (title: string, content: string): Promise<boolean> => {
     setIngesting(true);
     try {
-      const res = await fetch("/api/knowledge/ingest", {
+      const res = await authFetch("/api/knowledge/ingest", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -606,7 +898,7 @@ export function App() {
   };
 
   const handleDeleteKnowledge = async (sourceId: string) => {
-    await fetch(`/api/knowledge/${sourceId}`, { method: "DELETE" });
+    await authFetch(`/api/knowledge/${sourceId}`, { method: "DELETE" });
     await loadKnowledgeAndMemories();
   };
 
@@ -615,7 +907,7 @@ export function App() {
     content: string,
     tagsCsv: string
   ): Promise<boolean> => {
-    const res = await fetch("/api/memories", {
+    const res = await authFetch("/api/memories", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -637,7 +929,7 @@ export function App() {
   };
 
   const handleDeleteMemory = async (memoryId: string) => {
-    await fetch(`/api/memories/${memoryId}`, { method: "DELETE" });
+    await authFetch(`/api/memories/${memoryId}`, { method: "DELETE" });
     await loadKnowledgeAndMemories();
   };
 
@@ -651,7 +943,7 @@ export function App() {
     english_alias: string;
     context_note: string;
   }): Promise<boolean> => {
-    const res = await fetch("/api/glossaries", {
+    const res = await authFetch("/api/glossaries", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(entry),
@@ -662,6 +954,67 @@ export function App() {
       return true;
     }
     return false;
+  };
+
+  const handleClearAllData = async () => {
+    const res = await authFetch("/api/data/all", { method: "DELETE" });
+    if (res.ok) {
+      setTurns([]);
+      setSavedSessions([]);
+      setKnowledgeDocs([]);
+      setMemories([]);
+      setLastMetrics(null);
+      setSessionId(createUuid());
+      await loadGlossaries();
+      showToast("Cleared all saved conversations, documents, and learned memories.");
+    } else {
+      setBannerError("Failed to clear all data.");
+    }
+  };
+
+  const handleUpdateEmail = async (
+    newEmail: string,
+    currentPassword?: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    const res = await authFetch("/api/auth/update-email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ newEmail, currentPassword }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      return { ok: false, message: data.message ?? "Failed to update email." };
+    }
+    setAuthUser(data.user as AuthUser);
+    showToast(`Updated account email to ${(data.user as AuthUser).email}`);
+    return { ok: true, message: "Email updated successfully." };
+  };
+
+  const handleChangePassword = async (
+    currentPassword: string | undefined,
+    newPassword: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    const res = await authFetch("/api/auth/change-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      return { ok: false, message: data.message ?? "Failed to update password." };
+    }
+    setAuthUser(data.user as AuthUser);
+    showToast("Password changed successfully.");
+    return { ok: true, message: "Password updated successfully." };
+  };
+
+  const handleLogout = async () => {
+    try {
+      await authFetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // ignore network error on logout
+    }
+    clearAuthState();
   };
 
   const handleExportTranscript = () => {
@@ -693,6 +1046,32 @@ export function App() {
       setBannerError("WebSocket disconnected; cannot test voice right now.");
     }
   };
+
+  if (authChecking) {
+    return (
+      <div className="auth-page">
+        <div className="m3-card auth-card" style={{ alignItems: "center", textAlign: "center" }}>
+          <BrandIcon size={44} />
+          <div style={{ fontWeight: 700 }}>Voice RAG AI</div>
+          <div className="section-caption">Verifying local session…</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authUser || !authToken) {
+    return (
+      <AuthScreen
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+        googleOAuthEnabled={googleOAuthEnabled}
+        initialError={initialAuthError}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
+  const userInitials = getUserInitials(authUser);
 
   return (
     <div className="m3-layout">
@@ -737,6 +1116,15 @@ export function App() {
         </div>
 
         <div className="m3-rail-bottom">
+          <button
+            type="button"
+            className="account-avatar-btn"
+            onClick={() => setShowAccountModal(true)}
+            title={`Account: ${authUser.email}`}
+            aria-label="Account and data settings"
+          >
+            {userInitials}
+          </button>
           <span
             className={`m3-ws-indicator ${connected ? "ok" : "err"}`}
             title={connected ? "WebSocket Live" : "WebSocket Disconnected"}
@@ -763,7 +1151,7 @@ export function App() {
           <div style={{ minWidth: 0 }}>
             <div className="m3-mobile-title">Voice RAG AI</div>
             <div className="m3-mobile-sub">
-              {PROVIDER_CATALOG[aiProvider].isLocal ? "Local" : "Cloud"} · {activeAiModel}
+              {authUser.email} · {activeAiModel}
             </div>
           </div>
         </div>
@@ -772,6 +1160,15 @@ export function App() {
             <span className="ws-dot" />
             {connected ? "Live" : "Off"}
           </span>
+          <button
+            type="button"
+            className="account-avatar-btn"
+            style={{ width: 34, height: 34, fontSize: "0.76rem" }}
+            onClick={() => setShowAccountModal(true)}
+            aria-label="Account settings"
+          >
+            {userInitials}
+          </button>
           <button
             type="button"
             className="m3-btn m3-icon-btn"
@@ -838,10 +1235,16 @@ export function App() {
             onToggleTts={() => setTtsEnabled((v) => !v)}
             halfDuplexGuard={halfDuplexGuard}
             onToggleHalfDuplex={() => setHalfDuplexGuard((v) => !v)}
+            autoLearnEnabled={autoLearnEnabled}
+            onToggleAutoLearn={() => setAutoLearnEnabled((v) => !v)}
             onPurgeSession={() => {
               clientRef.current?.clearSession();
               setSessionId(createUuid());
             }}
+            sessionId={sessionId}
+            savedSessions={savedSessions}
+            onSelectSession={(id) => void handleSelectSession(id)}
+            onNewSession={handleNewSession}
             micActive={micActive}
             vadSpeaking={vadSpeaking}
             vadRms={vadRms}
@@ -912,6 +1315,7 @@ export function App() {
             onSaveMemory={handleSaveMemory}
             onDeleteMemory={handleDeleteMemory}
             onCreateGlossary={handleCreateGlossary}
+            onClearAllData={handleClearAllData}
             onReturnToStudio={() => setActiveTab("studio")}
           />
         )}
@@ -944,6 +1348,22 @@ export function App() {
           <span>Memory</span>
         </button>
       </nav>
+
+      {showAccountModal && (
+        <AccountModal
+          user={authUser}
+          autoLearnEnabled={autoLearnEnabled}
+          onToggleAutoLearn={() => setAutoLearnEnabled((v) => !v)}
+          sessionCount={savedSessions.length}
+          docCount={knowledgeDocs.length}
+          memoryCount={memories.length}
+          onClose={() => setShowAccountModal(false)}
+          onUpdateEmail={handleUpdateEmail}
+          onChangePassword={handleChangePassword}
+          onClearAllData={handleClearAllData}
+          onLogout={handleLogout}
+        />
+      )}
     </div>
   );
 }

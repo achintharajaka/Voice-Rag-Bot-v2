@@ -5,10 +5,13 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  History,
   Mic,
   MicOff,
+  Plus,
   Send,
   Settings2,
+  Sparkles,
   Trash2,
   Volume2,
   VolumeX,
@@ -17,6 +20,7 @@ import {
   PROVIDER_CATALOG,
   type AiProviderId,
   type ChannelMode,
+  type ConversationSessionSummary,
   type DialectHint,
   type DomainMode,
   type LangCode,
@@ -58,7 +62,13 @@ interface StudioViewProps {
   onToggleTts: () => void;
   halfDuplexGuard: boolean;
   onToggleHalfDuplex: () => void;
+  autoLearnEnabled: boolean;
+  onToggleAutoLearn: () => void;
   onPurgeSession: () => void;
+  sessionId: string;
+  savedSessions: ConversationSessionSummary[];
+  onSelectSession: (sessionId: string) => void;
+  onNewSession: () => void;
   micActive: boolean;
   vadSpeaking: boolean;
   vadRms: number;
@@ -101,7 +111,13 @@ export function StudioView({
   onToggleTts,
   halfDuplexGuard,
   onToggleHalfDuplex,
+  autoLearnEnabled,
+  onToggleAutoLearn,
   onPurgeSession,
+  sessionId,
+  savedSessions,
+  onSelectSession,
+  onNewSession,
   micActive,
   vadSpeaking,
   vadRms,
@@ -291,6 +307,14 @@ export function StudioView({
               </button>
               <button
                 type="button"
+                className={`m3-btn ${autoLearnEnabled ? "tonal" : ""}`}
+                onClick={onToggleAutoLearn}
+                title="Automatically save insights and refined pairs from conversations into OpenViking"
+              >
+                <Sparkles size={14} /> {autoLearnEnabled ? "Auto-Update On" : "Auto-Update Off"}
+              </button>
+              <button
+                type="button"
                 className="m3-btn danger"
                 onClick={onPurgeSession}
                 title="Clear current session turns"
@@ -375,14 +399,49 @@ export function StudioView({
               <div>
                 <h2 className="section-heading">Session Transcript</h2>
                 <p className="section-caption">
-                  {turns.length} turn(s) · OpenViking RAG glossaries, docs & memory grounded
+                  {turns.length} turn(s) · Saved locally &amp; self-updating OpenViking RAG
                 </p>
               </div>
-              {turns.length > 0 && (
-                <button type="button" className="m3-btn" onClick={onExportTranscript}>
-                  <Download size={14} /> Export JSON
+              <div className="chips-row">
+                {savedSessions.length > 0 && (
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <History size={14} color="var(--md-on-surface-variant)" />
+                    <select
+                      className="m3-select"
+                      aria-label="Saved local conversations"
+                      style={{ width: "auto", maxWidth: 190, borderRadius: 9999, padding: "5px 10px", fontSize: "0.78rem" }}
+                      value={
+                        savedSessions.some((s) => s.sessionId === sessionId)
+                          ? sessionId
+                          : ""
+                      }
+                      onChange={(e) => {
+                        if (e.target.value) onSelectSession(e.target.value);
+                      }}
+                    >
+                      <option value="">Current / New Session</option>
+                      {savedSessions.map((s) => (
+                        <option key={s.sessionId} value={s.sessionId}>
+                          {s.title} ({s.turnCount})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className="m3-btn"
+                  style={{ minHeight: 34, padding: "0 12px", fontSize: "0.78rem" }}
+                  onClick={onNewSession}
+                >
+                  <Plus size={14} /> New Chat
                 </button>
-              )}
+                {turns.length > 0 && (
+                  <button type="button" className="m3-btn" onClick={onExportTranscript}>
+                    <Download size={14} /> Export JSON
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Text Utterance Composer */}

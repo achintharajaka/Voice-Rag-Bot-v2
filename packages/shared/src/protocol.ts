@@ -42,6 +42,7 @@ export const SessionConfigMessageSchema = z.object({
   dialect: DialectHintSchema.default("standard"),
   voiceGender: VoiceGenderSchema.optional().default("female"),
   ttsEnabled: z.boolean().optional().default(true),
+  autoLearnEnabled: z.boolean().optional().default(true),
   aiConfig: AiRuntimeConfigSchema.optional(),
 });
 
@@ -133,6 +134,11 @@ export type ServerControlEvent =
       type: "session_cleared";
       sessionId: string;
       removedTurns: number;
+      timestamp: number;
+    }
+  | {
+      type: "self_update_learned";
+      memory: MemoryRecord;
       timestamp: number;
     }
   | {

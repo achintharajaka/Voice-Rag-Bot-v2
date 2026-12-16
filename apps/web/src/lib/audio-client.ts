@@ -18,6 +18,7 @@ export interface SessionSettings {
   dialect: DialectHint;
   voiceGender: VoiceGender;
   ttsEnabled: boolean;
+  autoLearnEnabled?: boolean;
   aiConfig?: AiRuntimeConfig;
 }
 

@@ -270,6 +270,23 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
     }
   );
 
+  // 13. purge_all_data
+  server.registerTool(
+    "purge_all_data",
+    {
+      title: "Purge All Stored Knowledge, Memories & Sessions",
+      description:
+        "Clears all ingested documents, saved memories, session turns, and custom glossaries from OpenViking LanceDB while preserving seeded defaults.",
+      inputSchema: {},
+    },
+    async () => {
+      const stats = await store.purgeAllData();
+      return {
+        content: [{ type: "text", text: JSON.stringify(stats) }],
+      };
+    }
+  );
+
   // Resources
   server.registerResource(
     "openviking-glossaries",

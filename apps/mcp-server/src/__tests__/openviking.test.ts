@@ -197,6 +197,33 @@ describe("OpenViking LanceDB Context Store, Multi-Format Knowledge & Memory", ()
         summary: { source_type: string };
       };
       expect(parsed.summary.source_type).toBe("schema");
+
+      await store.saveMemory({
+        sessionId: "sess-purge",
+        title: "Temp note",
+        content: "Delete me on purge all",
+      });
+      await store.upsertGlossaryEntry({
+        id: "custom_temp_1",
+        domain: "general",
+        dialect: "standard",
+        sinhala_term: "පරීක්ෂණ",
+        tamil_standard: "சோதனை",
+        tamil_dialect: "",
+        english_alias: "temp check",
+        context_note: "",
+      });
+
+      const purged = await store.purgeAllData();
+      expect(purged.removedDocuments).toBeGreaterThanOrEqual(1);
+      expect(purged.removedMemories).toBeGreaterThanOrEqual(1);
+      expect(purged.removedCustomGlossaries).toBe(1);
+      expect(await store.listKnowledgeSources()).toHaveLength(0);
+      expect(await store.listMemories()).toHaveLength(0);
+      // Seeded glossaries remain intact
+      const remainingGlossaries = await store.listGlossaries();
+      expect(remainingGlossaries.length).toBeGreaterThan(0);
+      expect(remainingGlossaries.some((g) => g.id === "custom_temp_1")).toBe(false);
     } finally {
       await client.close();
       await mcpServer.close();

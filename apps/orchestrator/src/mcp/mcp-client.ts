@@ -260,6 +260,24 @@ export class OpenVikingMcpClient {
     return out.removed;
   }
 
+  async purgeAllData(): Promise<{
+    removedTurns: number;
+    removedDocuments: number;
+    removedMemories: number;
+    removedCustomGlossaries: number;
+  }> {
+    return this.callJsonTool(
+      "purge_all_data",
+      {},
+      {
+        removedTurns: 0,
+        removedDocuments: 0,
+        removedMemories: 0,
+        removedCustomGlossaries: 0,
+      }
+    );
+  }
+
   async close(): Promise<void> {
     await this.client?.close();
     this.isConnected = false;
