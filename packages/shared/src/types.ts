@@ -197,3 +197,62 @@ export interface SubsystemHealth {
   ttsEn: boolean;
   ttsVoices: Record<LangCode, VoiceAvailability>;
 }
+
+export type AuthProviderKind = "local" | "gmail";
+export type UserRole = "superadmin" | "user";
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  authProvider: AuthProviderKind;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AuthSessionResponse {
+  token: string;
+  user: AuthUser;
+  googleOAuthEnabled: boolean;
+}
+
+export interface ConversationSessionSummary {
+  sessionId: string;
+  title: string;
+  turnCount: number;
+  srcLang: LangCode;
+  tgtLang: LangCode;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SavedConversationTurn {
+  turnId: string;
+  sessionId: string;
+  userId: string;
+  srcLang: LangCode;
+  tgtLang: LangCode;
+  sourceText: string;
+  confidence: number;
+  targetText: string;
+  baselineDraft?: string;
+  appliedGlossaries: GlossaryMatchSummary[];
+  appliedKnowledge: KnowledgeChunkMatch[];
+  appliedMemories: MemoryRecord[];
+  metrics?: LatencyMetrics;
+  timestamp: number;
+}
+
+export interface UserPreferences {
+  theme?: "light" | "dark";
+  speakerRole?: LangCode;
+  targetLang?: LangCode;
+  channelMode?: ChannelMode;
+  domain?: DomainMode;
+  dialect?: DialectHint;
+  voiceGender?: VoiceGender;
+  ttsEnabled?: boolean;
+  halfDuplexGuard?: boolean;
+  autoLearnEnabled?: boolean;
+}

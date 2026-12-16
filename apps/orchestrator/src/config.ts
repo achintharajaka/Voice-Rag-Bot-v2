@@ -44,6 +44,11 @@ export interface OrchestratorConfig {
 
   ttsVoices: Record<LangCode, Record<VoiceGender, VoiceModelPaths>>;
   ttsNumThreads: number;
+
+  localDbPath?: string;
+  authSecret?: string;
+  googleClientId?: string;
+  googleClientSecret?: string;
 }
 
 function firstExisting(candidates: string[], fallback: string): string {
@@ -242,5 +247,9 @@ export function loadOrchestratorConfig(): OrchestratorConfig {
       },
     },
     ttsNumThreads: Number(process.env.TTS_NUM_THREADS ?? "4"),
+    localDbPath: path.resolve(process.env.LOCAL_DB_PATH ?? "./data/voicerag-local.db"),
+    authSecret: process.env.AUTH_SECRET?.trim() || undefined,
+    googleClientId: process.env.GOOGLE_CLIENT_ID?.trim() || undefined,
+    googleClientSecret: process.env.GOOGLE_CLIENT_SECRET?.trim() || undefined,
   };
 }

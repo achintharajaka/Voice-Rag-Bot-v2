@@ -767,6 +767,48 @@ export class OpenVikingStore {
     return expired;
   }
 
+  async purgeAllData(): Promise<{
+    removedTurns: number;
+    removedDocuments: number;
+    removedMemories: number;
+    removedCustomGlossaries: number;
+  }> {
+    await this.init();
+    let removedTurns = 0;
+    let removedDocuments = 0;
+    let removedMemories = 0;
+    let removedCustomGlossaries = 0;
+
+    if (this.turnsTable) {
+      removedTurns = await this.turnsTable.countRows();
+      if (removedTurns > 0) await this.turnsTable.delete("turn_id != ''");
+    }
+    if (this.documentsTable) {
+      removedDocuments = await this.documentsTable.countRows();
+      if (removedDocuments > 0) await this.documentsTable.delete("source_id != ''");
+    }
+    if (this.memoriesTable) {
+      removedMemories = await this.memoriesTable.countRows();
+      if (removedMemories > 0) await this.memoriesTable.delete("memory_id != ''");
+    }
+    if (this.glossariesTable) {
+      const seedIds = new Set(SEED_GLOSSARIES.map((g) => g.id));
+      const customRows = this.glossaryCache.filter((g) => !seedIds.has(g.id));
+      removedCustomGlossaries = customRows.length;
+      for (const row of customRows) {
+        await this.glossariesTable.delete(`id = '${escapeSql(row.id)}'`);
+      }
+      this.glossaryCache = this.glossaryCache.filter((g) => seedIds.has(g.id));
+    }
+
+    return {
+      removedTurns,
+      removedDocuments,
+      removedMemories,
+      removedCustomGlossaries,
+    };
+  }
+
   private getTtlCutoffMs(): number {
     return Date.now() - this.sessionTtlHours * 3600 * 1000;
   }

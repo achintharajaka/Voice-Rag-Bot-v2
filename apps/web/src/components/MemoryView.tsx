@@ -42,6 +42,7 @@ interface MemoryViewProps {
     english_alias: string;
     context_note: string;
   }) => Promise<boolean>;
+  onClearAllData: () => Promise<void>;
   onReturnToStudio: () => void;
 }
 
@@ -63,11 +64,13 @@ export function MemoryView({
   onSaveMemory,
   onDeleteMemory,
   onCreateGlossary,
+  onClearAllData,
   onReturnToStudio,
 }: MemoryViewProps) {
   const [filter, setFilter] = useState<MemoryFilter>("all");
   const [openPanel, setOpenPanel] = useState<DrawerPanel>("none");
   const [search, setSearch] = useState("");
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
 
   // Form states
   const [pastedTitle, setPastedTitle] = useState("");
@@ -162,6 +165,35 @@ export function MemoryView({
           >
             <Upload size={15} /> Ingest Data Source
           </button>
+          {!confirmClearAll ? (
+            <button
+              type="button"
+              className="m3-btn danger"
+              onClick={() => setConfirmClearAll(true)}
+            >
+              <Trash2 size={15} /> Clear All Data
+            </button>
+          ) : (
+            <div className="chips-row">
+              <button
+                type="button"
+                className="m3-btn"
+                onClick={() => setConfirmClearAll(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="m3-btn recording"
+                onClick={async () => {
+                  await onClearAllData();
+                  setConfirmClearAll(false);
+                }}
+              >
+                Confirm Erase All
+              </button>
+            </div>
+          )}
           <button type="button" className="m3-btn filled" onClick={onReturnToStudio}>
             <Mic size={15} /> Return to Voice Studio
           </button>

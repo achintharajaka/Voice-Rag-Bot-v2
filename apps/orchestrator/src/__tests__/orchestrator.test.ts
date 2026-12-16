@@ -473,4 +473,144 @@ describe("Voice Orchestrator pipeline units", () => {
     expect(replayCall?.[3]).toBe("female");
     expect(ws.sentBinary.length).toBe(3);
   });
+
+  it("persists completed turns locally and self-updates OpenViking memory automatically", async () => {
+    const tmpDir = await (await import("node:fs/promises")).mkdtemp(
+      (await import("node:path")).default.join((await import("node:os")).default.tmpdir(), "orch-selfupd-")
+    );
+    const { LocalPersistenceStore } = await import("../storage/local-store.js");
+    const localStore = new LocalPersistenceStore(
+      (await import("node:path")).default.join(tmpDir, "local.db")
+    );
+    const { user } = localStore.loginWithEmail("superadmin@rag.lk", "12345678");
+
+    const ws = new EventEmitter() as EventEmitter & {
+      readyState: number;
+      sentJson: string[];
+      sentBinary: Uint8Array[];
+      send: (data: string | Uint8Array) => void;
+    };
+    ws.readyState = 1;
+    ws.sentJson = [];
+    ws.sentBinary = [];
+    ws.send = (data) => {
+      if (typeof data === "string") ws.sentJson.push(data);
+      else ws.sentBinary.push(data);
+    };
+
+    const saveMemorySpy = vi.fn(async (p) => ({
+      memory_id: "mem_auto_1",
+      session_id: p.sessionId,
+      uri: "viking://memories/mem_auto_1",
+      title: p.title,
+      content: p.content,
+      tags: p.tags ?? [],
+      lang: p.lang,
+      timestamp: Date.now(),
+    }));
+
+    const orchestrator = new VoiceSessionOrchestrator(
+      ws as unknown as import("ws").WebSocket,
+      {
+        config: makeDummyConfig(),
+        asr: {
+          refreshHealth: async () => ({
+            whisperSi: "ready",
+            whisperTa: "ready",
+            whisperEn: "shared_multilingual",
+          }),
+        } as unknown as import("../asr/asr-engine.js").AsrEngine,
+        mcp: {
+          isConnected: true,
+          retrieveContextWithWatchdog: async () => ({
+            mcpMs: 4,
+            timedOut: false,
+            context: {
+              glossary_matches: [],
+              knowledge_matches: [],
+              memory_matches: [],
+              recent_turns: [],
+              semantic_turns: [],
+              retrieval_ms: 4,
+              uris_queried: [],
+            },
+          }),
+          appendSessionTurn: vi.fn(),
+          saveMemory: saveMemorySpy,
+        } as unknown as import("../mcp/mcp-client.js").OpenVikingMcpClient,
+        nmt: {
+          isReady: true,
+          translate: async () => ({
+            draftText: "Draft baseline",
+            nllbMs: 12,
+            usedFallbackPassThrough: false,
+          }),
+        } as unknown as import("../nmt/nllb-translator.js").NllbTranslator,
+        llm: {
+          refreshHealth: async () => "ollama",
+          getPublicSettings: () => ({ active: { model: "qwen2.5:3b" } }),
+          updateDefaultConfig: vi.fn(),
+          async *streamRefinedTokens() {
+            yield "Patient prefers Jaffna Tamil morning visits.";
+            return {
+              firstTokenMs: 15,
+              totalMs: 30,
+              fallbackMode: "none",
+              providerUsed: "ollama",
+              modelUsed: "qwen2.5:3b",
+              fullText: "Patient prefers Jaffna Tamil morning visits.",
+            };
+          },
+        } as unknown as import("../llm/refinement-stream.js").LlmRefinementEngine,
+        tts: {
+          getStatus: () => ({
+            ttsSi: false,
+            ttsTa: false,
+            ttsEn: false,
+            ttsVoices: {
+              sin_Sinh: { female: false, male: false },
+              tam_Taml: { female: false, male: false },
+              eng_Latn: { female: false, male: false },
+            },
+          }),
+          synthesize: vi.fn(async () => null),
+        } as unknown as import("../tts/tts-engine.js").DualTtsEngine,
+        localStore,
+        userId: user.id,
+      }
+    );
+
+    try {
+      orchestrator.handleWsMessage(
+        JSON.stringify({
+          type: "session_config",
+          sessionId: "sess-auto-1",
+          speakerRole: "eng_Latn",
+          targetLang: "tam_Taml",
+          autoLearnEnabled: true,
+        }),
+        false
+      );
+      orchestrator.handleWsMessage(
+        JSON.stringify({
+          type: "text_turn",
+          text: "The patient always prefers morning clinic visits.",
+        }),
+        false
+      );
+
+      await new Promise((r) => setTimeout(r, 120));
+
+      const saved = localStore.getConversationTurns(user.id, "sess-auto-1");
+      expect(saved).toHaveLength(1);
+      expect(saved[0]!.targetText).toBe("Patient prefers Jaffna Tamil morning visits.");
+      expect(saveMemorySpy).toHaveBeenCalledTimes(1);
+      expect(
+        ws.sentJson.some((raw) => JSON.parse(raw).type === "self_update_learned")
+      ).toBe(true);
+    } finally {
+      localStore.close();
+      await (await import("node:fs/promises")).rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

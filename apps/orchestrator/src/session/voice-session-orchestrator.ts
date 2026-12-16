@@ -21,6 +21,7 @@ import type { NllbTranslator } from "../nmt/nllb-translator.js";
 import type { LlmRefinementEngine, RefinementStats } from "../llm/refinement-stream.js";
 import { createClauseChunkerTransform } from "../streaming/clause-chunker.js";
 import type { DualTtsEngine } from "../tts/tts-engine.js";
+import type { LocalPersistenceStore } from "../storage/local-store.js";
 import { VoiceActivityDetector } from "../vad/silero-vad.js";
 
 export interface OrchestratorDeps {
@@ -30,6 +31,8 @@ export interface OrchestratorDeps {
   nmt: NllbTranslator;
   llm: LlmRefinementEngine;
   tts: DualTtsEngine;
+  localStore?: LocalPersistenceStore;
+  userId?: string;
 }
 
 export class VoiceSessionOrchestrator {
@@ -41,6 +44,7 @@ export class VoiceSessionOrchestrator {
   private dialect: DialectHint = "standard";
   private voiceGender: VoiceGender = "female";
   private ttsEnabled = true;
+  private autoLearnEnabled = true;
   private aiConfigOverride: AiRuntimeConfig | undefined;
 
   private readonly vad: VoiceActivityDetector;
@@ -49,6 +53,7 @@ export class VoiceSessionOrchestrator {
   private audioSeq = 0;
   private lastVadEmitMs = 0;
   private turnQueue: Promise<void> = Promise.resolve();
+  private readonly learnedSignatures = new Set<string>();
 
   constructor(
     private readonly ws: WebSocket,
@@ -169,6 +174,7 @@ export class VoiceSessionOrchestrator {
         this.dialect = msg.dialect;
         this.voiceGender = msg.voiceGender ?? "female";
         this.ttsEnabled = msg.ttsEnabled;
+        this.autoLearnEnabled = msg.autoLearnEnabled ?? true;
         if (msg.aiConfig) {
           this.aiConfigOverride = msg.aiConfig;
           this.deps.llm.updateDefaultConfig(msg.aiConfig);
@@ -210,6 +216,12 @@ export class VoiceSessionOrchestrator {
 
       case "clear_session":
         this.interruptActiveTurn("reset");
+        if (this.deps.userId) {
+          this.deps.localStore?.deleteConversationSession(
+            this.deps.userId,
+            this.sessionId
+          );
+        }
         void this.deps.mcp.purgeSession(this.sessionId).then((removedTurns) => {
           this.sendJson({
             type: "session_cleared",
@@ -477,6 +489,25 @@ export class VoiceSessionOrchestrator {
         ...metrics,
       });
 
+      if (this.deps.localStore && this.deps.userId) {
+        this.deps.localStore.saveConversationTurn({
+          turnId: params.turnId,
+          sessionId: this.sessionId,
+          userId: this.deps.userId,
+          srcLang: params.srcLang,
+          tgtLang: params.tgtLang,
+          sourceText: params.text,
+          confidence: params.confidence,
+          targetText: finalTargetText,
+          baselineDraft: nmtOutcome.draftText,
+          appliedGlossaries: mcpOutcome.context.glossary_matches,
+          appliedKnowledge: mcpOutcome.context.knowledge_matches,
+          appliedMemories: mcpOutcome.context.memory_matches,
+          metrics,
+          timestamp: Date.now(),
+        });
+      }
+
       void this.deps.mcp.appendSessionTurn({
         session_id: this.sessionId,
         turn_id: params.turnId,
@@ -486,6 +517,16 @@ export class VoiceSessionOrchestrator {
         refined_target_text: finalTargetText,
         applied_glossary_ids: mcpOutcome.context.glossary_matches.map((g) => g.id),
       });
+
+      if (this.autoLearnEnabled) {
+        void this.selfUpdateFromTurn({
+          srcText: params.text,
+          targetText: finalTargetText,
+          nllbDraft: nmtOutcome.draftText,
+          srcLang: params.srcLang,
+          tgtLang: params.tgtLang,
+        });
+      }
     } finally {
       if (this.activeTurnAbort === abortController) {
         this.activeTurnAbort = null;
@@ -544,6 +585,52 @@ export class VoiceSessionOrchestrator {
         this.activeTurnAbort = null;
       }
       this.ttsPlaybackActive = false;
+    }
+  }
+
+  private async selfUpdateFromTurn(params: {
+    srcText: string;
+    targetText: string;
+    nllbDraft: string;
+    srcLang: LangCode;
+    tgtLang: LangCode;
+  }): Promise<void> {
+    const cleanSrc = params.srcText.trim();
+    const cleanTgt = params.targetText.trim();
+    if (!cleanSrc || !cleanTgt) return;
+
+    const meaningfullyRefined =
+      cleanTgt.toLowerCase() !== params.nllbDraft.trim().toLowerCase() &&
+      cleanSrc.length <= 120;
+    const isSubstantiveContext = cleanSrc.length >= 16;
+
+    if (!meaningfullyRefined && !isSubstantiveContext) return;
+
+    const sig = `${params.srcLang}:${cleanSrc.toLowerCase()}=>${params.tgtLang}:${cleanTgt.toLowerCase()}`;
+    if (this.learnedSignatures.has(sig)) return;
+    this.learnedSignatures.add(sig);
+
+    try {
+      const saved = await this.deps.mcp.saveMemory({
+        sessionId: this.sessionId,
+        title: `Auto (${params.srcLang}->${params.tgtLang}): ${cleanSrc.slice(0, 40)}`,
+        content: `${cleanSrc} => ${cleanTgt}`,
+        tags: [
+          "auto-learned",
+          this.domain,
+          ...(meaningfullyRefined ? ["refined-pair"] : []),
+        ],
+        lang: params.srcLang,
+      });
+      if (saved) {
+        this.sendJson({
+          type: "self_update_learned",
+          memory: saved,
+          timestamp: Date.now(),
+        });
+      }
+    } catch {
+      // ignore non-critical background learning error
     }
   }
 
