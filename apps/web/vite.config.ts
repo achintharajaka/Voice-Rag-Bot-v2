@@ -17,6 +17,10 @@ export default defineConfig({
         target: orchestratorHttp,
         changeOrigin: true,
       },
+      "/admin": {
+        target: orchestratorHttp,
+        changeOrigin: true,
+      },
       "/health": {
         target: orchestratorHttp,
         changeOrigin: true,

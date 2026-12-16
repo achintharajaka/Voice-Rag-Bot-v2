@@ -1,10 +1,13 @@
 import { z } from "zod";
 import type {
   GlossaryMatchSummary,
+  InteractionMode,
   KnowledgeChunkMatch,
   LangCode,
   LatencyMetrics,
+  MemoryEngineId,
   MemoryRecord,
+  ReplyLanguageMode,
   SubsystemHealth,
 } from "./types.js";
 
@@ -13,6 +16,15 @@ export const DomainModeSchema = z.enum(["medical", "legal", "civic", "general"])
 export const DialectHintSchema = z.enum(["standard", "jaffna_ta", "upcountry"]);
 export const ChannelModeSchema = z.enum(["dual", "auto"]);
 export const VoiceGenderSchema = z.enum(["female", "male"]);
+export const InteractionModeSchema = z.enum(["conversation", "translate"]);
+export const ReplyLanguageModeSchema = z.enum(["auto", "sin_Sinh", "tam_Taml", "eng_Latn"]);
+export const MemoryEngineIdSchema = z.enum(["openviking", "hindsight", "supermemory"]);
+export const MemoryEngineModeSchema = z.enum(["embedded", "external_local"]);
+export const MemoryEngineRuntimeConfigSchema = z.object({
+  engine: MemoryEngineIdSchema,
+  mode: MemoryEngineModeSchema.optional().default("embedded"),
+  externalUrl: z.string().max(400).optional(),
+});
 export const AiProviderIdSchema = z.enum([
   "ollama",
   "llama_cpp",
@@ -35,6 +47,8 @@ export const AiRuntimeConfigSchema = z.object({
 export const SessionConfigMessageSchema = z.object({
   type: z.literal("session_config"),
   sessionId: z.string().min(1),
+  interactionMode: InteractionModeSchema.optional().default("translate"),
+  replyLangMode: ReplyLanguageModeSchema.optional().default("auto"),
   speakerRole: LangCodeSchema,
   targetLang: LangCodeSchema.optional(),
   channelMode: ChannelModeSchema.optional().default("dual"),
@@ -51,6 +65,13 @@ export const TextTurnMessageSchema = z.object({
   text: z.string().min(1).max(4000),
   speakerRole: LangCodeSchema.optional(),
   targetLang: LangCodeSchema.optional(),
+  interactionMode: InteractionModeSchema.optional(),
+  replyLangMode: ReplyLanguageModeSchema.optional(),
+});
+
+export const BargeInMessageSchema = z.object({
+  type: z.literal("barge_in"),
+  reason: z.enum(["voice_barge_in", "manual_stop"]).optional().default("voice_barge_in"),
 });
 
 export const FlushAudioMessageSchema = z.object({
@@ -77,6 +98,7 @@ export const ClientControlMessageSchema = z.discriminatedUnion("type", [
   SessionConfigMessageSchema,
   TextTurnMessageSchema,
   SpeakTextMessageSchema,
+  BargeInMessageSchema,
   FlushAudioMessageSchema,
   ClearSessionMessageSchema,
   PingMessageSchema,
@@ -102,6 +124,7 @@ export type ServerControlEvent =
       tgtLang: LangCode;
       confidence: number;
       isPartial: boolean;
+      interactionMode?: InteractionMode;
       timestamp: number;
     }
   | {
@@ -111,7 +134,12 @@ export type ServerControlEvent =
       accumulated: string;
       baselineDraft?: string;
       isFinal: boolean;
+      interrupted?: boolean;
       fallbackUsed?: boolean;
+      interactionMode?: InteractionMode;
+      memoryEngine?: MemoryEngineId;
+      profileSummary?: string;
+      reflectiveInsights?: string[];
       appliedGlossaries?: GlossaryMatchSummary[];
       appliedKnowledge?: KnowledgeChunkMatch[];
       appliedMemories?: MemoryRecord[];
@@ -120,6 +148,7 @@ export type ServerControlEvent =
   | {
       type: "interrupt_playback";
       reason: "barge_in" | "reset";
+      turnId?: string;
       timestamp: number;
     }
   | ({
@@ -288,4 +317,32 @@ export function resolveDefaultTargetLang(srcLang: LangCode): LangCode {
   if (srcLang === "sin_Sinh") return "tam_Taml";
   if (srcLang === "tam_Taml") return "sin_Sinh";
   return "sin_Sinh";
+}
+
+const WHISPER_NOISE_REGEX =
+  /^(?:\[.*?\]|\(.*?\)|\.+|,+|thank you\.?|thanks for watching\.?|you)$/i;
+
+export function cleanWhisperTranscript(raw: string): string {
+  const cleaned = raw
+    .replace(/\[(?:BLANK_AUDIO|Silence|Music|Pause|Noise|Inaudible)\]/gi, " ")
+    .replace(/\((?:silence|music|noise|pause|inaudible)\)/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned || WHISPER_NOISE_REGEX.test(cleaned)) return "";
+  return cleaned;
+}
+
+export function resolveTurnTargetLanguage(params: {
+  srcLang: LangCode;
+  configuredTargetLang?: LangCode;
+  interactionMode: InteractionMode;
+  replyLangMode: ReplyLanguageMode;
+}): LangCode {
+  if (params.interactionMode === "conversation") {
+    return params.replyLangMode === "auto" ? params.srcLang : params.replyLangMode;
+  }
+  if (params.configuredTargetLang && params.configuredTargetLang !== params.srcLang) {
+    return params.configuredTargetLang;
+  }
+  return resolveDefaultTargetLang(params.srcLang);
 }

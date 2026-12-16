@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { VoiceWebSocketClient, type SessionSettings } from "../lib/audio-client.js";
+import { computeInt16Rms, VoiceWebSocketClient, type SessionSettings } from "../lib/audio-client.js";
 
 class MockWebSocket {
   static readonly CONNECTING = 0;
@@ -101,5 +101,27 @@ describe("VoiceWebSocketClient connection lifecycle", () => {
     await p2;
     MockWebSocket.instances[1]!.triggerRemoteClose();
     expect(changes).toEqual([true, false]);
+  });
+
+  it("computes PCM RMS energy accurately and sends barge_in frame on triggerBargeIn", async () => {
+    const pcm = new Int16Array([0, 16384, -16384, 0]);
+    expect(computeInt16Rms(pcm.buffer)).toBeGreaterThan(0.3);
+
+    vi.stubGlobal("WebSocket", MockWebSocket as unknown as typeof WebSocket);
+    const playbackChanges: boolean[] = [];
+    const client = new VoiceWebSocketClient(
+      () => {},
+      () => {},
+      (p) => playbackChanges.push(p)
+    );
+
+    const p = client.connect("ws://127.0.0.1:4173/ws", DEFAULT_SETTINGS);
+    MockWebSocket.instances[0]!.triggerOpen();
+    await p;
+
+    client.triggerBargeIn("voice_barge_in");
+    const lastSent = MockWebSocket.instances[0]!.sent.at(-1)!;
+    expect(JSON.parse(lastSent)).toEqual({ type: "barge_in", reason: "voice_barge_in" });
+    expect(playbackChanges).toContain(false);
   });
 });

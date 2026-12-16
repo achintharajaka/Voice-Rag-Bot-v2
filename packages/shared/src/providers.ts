@@ -1,4 +1,54 @@
-import type { AiProviderId, ProviderPreset } from "./types.js";
+import type {
+  AiProviderId,
+  MemoryEngineId,
+  MemoryEnginePreset,
+  ProviderPreset,
+} from "./types.js";
+
+export const MEMORY_ENGINE_CATALOG: Record<MemoryEngineId, MemoryEnginePreset> = {
+  openviking: {
+    id: "openviking",
+    label: "OpenViking Context DB",
+    license: "Apache-2.0 / MIT Local",
+    defaultExternalUrl: "http://127.0.0.1:3333",
+    tagline: "Virtual URI Filesystem + L0/L1/L2 Progressive Hybrid RAG",
+    description:
+      "Runs natively over LanceDB + Xenova/bge-m3 with structured viking:// namespaces, domain glossaries, and instant document retrieval.",
+    features: [
+      "viking:// URI namespaces",
+      "LanceDB vector + keyword search",
+      "Trilingual glossaries & knowledge docs",
+    ],
+  },
+  hindsight: {
+    id: "hindsight",
+    label: "Hindsight Agent Memory",
+    license: "MIT Open Source (vectorize-io/hindsight)",
+    defaultExternalUrl: "http://127.0.0.1:8888",
+    tagline: "Retain, TEMPR 4-Way Recall & Reflect Mental Models",
+    description:
+      "MIT-licensed Hindsight architecture using Memory Banks, Retain (World Facts & Experiences), 4-way TEMPR RRF Recall (Semantic + BM25 + Entity Graph + Time), and Reflect insights.",
+    features: [
+      "Retain world, experience & opinion units",
+      "TEMPR 4-way RRF recall + entity linking",
+      "Reflect observations & optional MIT Docker bridge",
+    ],
+  },
+  supermemory: {
+    id: "supermemory",
+    label: "Supermemory Graph",
+    license: "MIT Open Source (supermemoryai/supermemory architecture)",
+    defaultExternalUrl: "http://127.0.0.1:6767",
+    tagline: "Memory Graph, Static+Dynamic User Profile & Contradiction Superseding",
+    description:
+      "Free local MIT Memory Graph maintaining an instant Static+Dynamic user profile, entity edges, hybrid chunk+memory search, and automatic outdated fact superseding.",
+    features: [
+      "Static + Dynamic user profile synthesis",
+      "Fact graph & automatic forgetting/superseding",
+      "Hybrid memory + chunk retrieval (MIT local)",
+    ],
+  },
+};
 
 export const PROVIDER_CATALOG: Record<AiProviderId, ProviderPreset> = {
   ollama: {

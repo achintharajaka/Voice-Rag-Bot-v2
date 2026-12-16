@@ -10,6 +10,8 @@ import {
   encodeWav16kMono,
   float32ToInt16,
   int16ToFloat32,
+  MEMORY_ENGINE_CATALOG,
+  MemoryEngineRuntimeConfigSchema,
   parseOpenVikingUri,
 } from "../index.js";
 
@@ -82,6 +84,37 @@ describe("shared protocol and OpenViking URI utilities", () => {
       voiceGender: "female",
     });
     expect(speakMsg.type).toBe("speak_text");
+
+    const convConfig = ClientControlMessageSchema.parse({
+      type: "session_config",
+      sessionId: "conv-1",
+      interactionMode: "conversation",
+      replyLangMode: "auto",
+      speakerRole: "sin_Sinh",
+      domain: "general",
+      dialect: "standard",
+    });
+    if (convConfig.type === "session_config") {
+      expect(convConfig.interactionMode).toBe("conversation");
+      expect(convConfig.replyLangMode).toBe("auto");
+    } else {
+      throw new Error("Expected session_config");
+    }
+
+    const bargeInMsg = ClientControlMessageSchema.parse({
+      type: "barge_in",
+      reason: "voice_barge_in",
+    });
+    expect(bargeInMsg.type).toBe("barge_in");
+
+    expect(Object.keys(MEMORY_ENGINE_CATALOG)).toEqual([
+      "openviking",
+      "hindsight",
+      "supermemory",
+    ]);
+    expect(
+      MemoryEngineRuntimeConfigSchema.parse({ engine: "hindsight", mode: "embedded" }).engine
+    ).toBe("hindsight");
 
     expect(detectIndicScript("පපුවේ මහන්සිය")).toBe("sin_Sinh");
     expect(detectIndicScript("நெஞ்சு வலி")).toBe("tam_Taml");

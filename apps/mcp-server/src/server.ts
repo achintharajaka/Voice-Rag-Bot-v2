@@ -2,7 +2,10 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mc
 import {
   DialectHintSchema,
   DomainModeSchema,
+  InteractionModeSchema,
   LangCodeSchema,
+  MemoryEngineIdSchema,
+  MemoryEngineModeSchema,
   buildGlossaryUri,
   buildMemoryUri,
   buildSessionTurnsUri,
@@ -44,6 +47,8 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
         domain: DomainModeSchema.default("medical"),
         dialect_hint: DialectHintSchema.default("standard"),
         top_k: z.number().int().min(1).max(20).optional().default(5),
+        interaction_mode: InteractionModeSchema.optional(),
+        memory_engine: MemoryEngineIdSchema.optional(),
       },
     },
     async (args) => {
@@ -68,6 +73,7 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
         refined_target_text: z.string().min(1),
         applied_glossary_ids: z.array(z.string()).default([]),
         timestamp: z.number().optional(),
+        interaction_mode: InteractionModeSchema.optional(),
       },
     },
     async (args) => {
@@ -276,7 +282,7 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
     {
       title: "Purge All Stored Knowledge, Memories & Sessions",
       description:
-        "Clears all ingested documents, saved memories, session turns, and custom glossaries from OpenViking LanceDB while preserving seeded defaults.",
+        "Clears all ingested documents, saved memories, session turns, and custom glossaries across OpenViking, Hindsight, and Supermemory while preserving seeded defaults.",
       inputSchema: {},
     },
     async () => {
@@ -284,6 +290,73 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
       return {
         content: [{ type: "text", text: JSON.stringify(stats) }],
       };
+    }
+  );
+
+  // 14. get_memory_engine_status
+  server.registerTool(
+    "get_memory_engine_status",
+    {
+      title: "Get Active MIT Memory Engine Status",
+      description:
+        "Returns active free MIT memory engine (openviking, hindsight, or supermemory), embedded vs external local mode, and endpoints.",
+      inputSchema: {},
+    },
+    async () => {
+      const status = await store.getMemoryEngineStatus();
+      return { content: [{ type: "text", text: JSON.stringify(status) }] };
+    }
+  );
+
+  // 15. set_memory_engine
+  server.registerTool(
+    "set_memory_engine",
+    {
+      title: "Switch Active MIT Memory Engine",
+      description:
+        "Switches the active memory engine between OpenViking, Hindsight (MIT), and Supermemory (MIT) in embedded local or external self-hosted mode.",
+      inputSchema: {
+        engine: MemoryEngineIdSchema,
+        mode: MemoryEngineModeSchema.optional().default("embedded"),
+        externalUrl: z.string().max(400).optional(),
+      },
+    },
+    async (args) => {
+      const updated = await store.setMemoryEngineConfig(args);
+      return { content: [{ type: "text", text: JSON.stringify(updated) }] };
+    }
+  );
+
+  // 16. get_memory_engine_insights
+  server.registerTool(
+    "get_memory_engine_insights",
+    {
+      title: "Get Memory Engine Profile & Insights",
+      description:
+        "Returns Hindsight world/experience/opinion units + observations and Supermemory Static/Dynamic user profile & graph metrics.",
+      inputSchema: {},
+    },
+    async () => {
+      const insights = await store.getMemoryEngineInsights();
+      return { content: [{ type: "text", text: JSON.stringify(insights) }] };
+    }
+  );
+
+  // 17. test_memory_engine_connection
+  server.registerTool(
+    "test_memory_engine_connection",
+    {
+      title: "Test External Self-Hosted Memory Engine",
+      description:
+        "Pings an external self-hosted local Hindsight or Supermemory HTTP endpoint.",
+      inputSchema: {
+        externalUrl: z.string().max(400).optional(),
+        engine: MemoryEngineIdSchema.optional(),
+      },
+    },
+    async ({ externalUrl, engine }) => {
+      const res = await store.testMemoryEngineConnection(externalUrl, engine);
+      return { content: [{ type: "text", text: JSON.stringify(res) }] };
     }
   );
 

@@ -4,13 +4,17 @@ import {
   type ChannelMode,
   type DialectHint,
   type DomainMode,
+  type InteractionMode,
   type LangCode,
+  type ReplyLanguageMode,
   type ServerControlEvent,
   type VoiceGender,
 } from "@voice-rag/shared";
 
 export interface SessionSettings {
   sessionId: string;
+  interactionMode?: InteractionMode;
+  replyLangMode?: ReplyLanguageMode;
   speakerRole: LangCode;
   targetLang: LangCode;
   channelMode: ChannelMode;
@@ -20,6 +24,21 @@ export interface SessionSettings {
   ttsEnabled: boolean;
   autoLearnEnabled?: boolean;
   aiConfig?: AiRuntimeConfig;
+}
+
+const BARGE_IN_RMS_THRESHOLD = 0.036;
+const BARGE_IN_CONSECUTIVE_FRAMES = 3;
+const BARGE_IN_COOLDOWN_MS = 650;
+
+export function computeInt16Rms(buf: ArrayBuffer): number {
+  const samples = new Int16Array(buf);
+  if (samples.length === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i]! / 32768;
+    sum += s * s;
+  }
+  return Math.sqrt(sum / samples.length);
 }
 
 export class VoiceWebSocketClient {
@@ -32,6 +51,9 @@ export class VoiceWebSocketClient {
   private micAnalyser: AnalyserNode | null = null;
   private ttsAnalyser: AnalyserNode | null = null;
   private halfDuplexGuard = false;
+  private ttsPlayingLocal = false;
+  private bargeInStreak = 0;
+  private lastBargeInAt = 0;
   private isCapturing = false;
   private captureModuleLoaded = false;
   private playbackInitPromise: Promise<AudioContext> | null = null;
@@ -167,13 +189,29 @@ export class VoiceWebSocketClient {
     });
   }
 
-  sendTextTurn(text: string, speakerRole?: LangCode, targetLang?: LangCode): void {
+  sendTextTurn(
+    text: string,
+    speakerRole?: LangCode,
+    targetLang?: LangCode,
+    interactionMode?: InteractionMode,
+    replyLangMode?: ReplyLanguageMode
+  ): void {
     this.sendJson({
       type: "text_turn",
       text,
       speakerRole,
       targetLang,
+      interactionMode,
+      replyLangMode,
     });
+  }
+
+  triggerBargeIn(reason: "voice_barge_in" | "manual_stop" = "voice_barge_in"): void {
+    this.clearPlayback();
+    this.ttsPlayingLocal = false;
+    this.bargeInStreak = 0;
+    this.onPlaybackChange(false);
+    this.sendJson({ type: "barge_in", reason });
   }
 
   speakText(text: string, lang: LangCode, voiceGender?: VoiceGender): void {
@@ -217,6 +255,10 @@ export class VoiceWebSocketClient {
         playbackNode.port.onmessage = (evt) => {
           if (evt.data?.type === "playback_state") {
             const playing = Boolean(evt.data.playing);
+            this.ttsPlayingLocal = playing;
+            if (!playing) {
+              this.bargeInStreak = 0;
+            }
             this.onPlaybackChange(playing);
             if (this.halfDuplexGuard && this.captureNode) {
               this.captureNode.port.postMessage({ type: "gate", muted: playing });
@@ -266,6 +308,22 @@ export class VoiceWebSocketClient {
     const captureNode = new AudioWorkletNode(ctx, "pcm-capture-processor");
     captureNode.port.onmessage = (evt) => {
       if (evt.data instanceof ArrayBuffer && this.ws && this.ws.readyState === WebSocket.OPEN) {
+        if (!this.halfDuplexGuard && this.ttsPlayingLocal) {
+          const rms = computeInt16Rms(evt.data);
+          if (rms >= BARGE_IN_RMS_THRESHOLD) {
+            this.bargeInStreak++;
+            const now = Date.now();
+            if (
+              this.bargeInStreak >= BARGE_IN_CONSECUTIVE_FRAMES &&
+              now - this.lastBargeInAt > BARGE_IN_COOLDOWN_MS
+            ) {
+              this.lastBargeInAt = now;
+              this.triggerBargeIn("voice_barge_in");
+            }
+          } else {
+            this.bargeInStreak = Math.max(0, this.bargeInStreak - 1);
+          }
+        }
         this.ws.send(evt.data);
       }
     };
@@ -313,6 +371,8 @@ export class VoiceWebSocketClient {
   }
 
   clearPlayback(): void {
+    this.ttsPlayingLocal = false;
+    this.bargeInStreak = 0;
     this.playbackNode?.port.postMessage({ type: "clear" });
   }
 

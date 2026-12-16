@@ -3,6 +3,54 @@ export type DomainMode = "medical" | "legal" | "civic" | "general";
 export type DialectHint = "standard" | "jaffna_ta" | "upcountry";
 export type ChannelMode = "dual" | "auto";
 export type VoiceGender = "female" | "male";
+export type InteractionMode = "conversation" | "translate";
+export type ReplyLanguageMode = "auto" | LangCode;
+
+export type MemoryEngineId = "openviking" | "hindsight" | "supermemory";
+export type MemoryEngineMode = "embedded" | "external_local";
+
+export interface MemoryEngineRuntimeConfig {
+  engine: MemoryEngineId;
+  mode: MemoryEngineMode;
+  externalUrl?: string;
+}
+
+export interface MemoryEnginePreset {
+  id: MemoryEngineId;
+  label: string;
+  license: string;
+  defaultExternalUrl: string;
+  tagline: string;
+  description: string;
+  features: string[];
+}
+
+export interface HindsightUnitSummary {
+  unitId: string;
+  kind: "world" | "experience" | "opinion" | "observation";
+  content: string;
+  entities: string[];
+  timestamp: number;
+}
+
+export interface SupermemoryProfileSnapshot {
+  namespace: string;
+  staticFacts: string[];
+  dynamicContext: string[];
+  graphEdgeCount: number;
+  supersededCount: number;
+  updatedAt: number;
+}
+
+export interface MemoryEngineInsights {
+  activeEngine: MemoryEngineId;
+  mode: MemoryEngineMode;
+  externalUrl: string;
+  externalConnected: boolean;
+  hindsightUnits: HindsightUnitSummary[];
+  hindsightObservations: string[];
+  supermemoryProfile: SupermemoryProfileSnapshot | null;
+}
 
 export type AiProviderId =
   | "ollama"
@@ -132,6 +180,8 @@ export interface RetrieveContextInput {
   domain: DomainMode;
   dialect_hint: DialectHint;
   top_k?: number;
+  interaction_mode?: InteractionMode;
+  memory_engine?: MemoryEngineId;
 }
 
 export interface RetrieveContextResult {
@@ -142,6 +192,10 @@ export interface RetrieveContextResult {
   semantic_turns: SessionTurnSummary[];
   retrieval_ms: number;
   uris_queried: string[];
+  engine_used?: MemoryEngineId;
+  external_connected?: boolean;
+  profile_summary?: string;
+  reflective_insights?: string[];
 }
 
 export interface AppendSessionTurnInput {
@@ -153,6 +207,7 @@ export interface AppendSessionTurnInput {
   refined_target_text: string;
   applied_glossary_ids: string[];
   timestamp?: number;
+  interaction_mode?: InteractionMode;
 }
 
 export type FallbackMode =
@@ -196,6 +251,9 @@ export interface SubsystemHealth {
   ttsTa: boolean;
   ttsEn: boolean;
   ttsVoices: Record<LangCode, VoiceAvailability>;
+  memoryEngine?: MemoryEngineId;
+  memoryEngineMode?: MemoryEngineMode;
+  memoryExternalOk?: boolean;
 }
 
 export type AuthProviderKind = "local" | "gmail";
@@ -237,6 +295,8 @@ export interface SavedConversationTurn {
   confidence: number;
   targetText: string;
   baselineDraft?: string;
+  interactionMode?: InteractionMode;
+  interrupted?: boolean;
   appliedGlossaries: GlossaryMatchSummary[];
   appliedKnowledge: KnowledgeChunkMatch[];
   appliedMemories: MemoryRecord[];
@@ -246,6 +306,8 @@ export interface SavedConversationTurn {
 
 export interface UserPreferences {
   theme?: "light" | "dark";
+  interactionMode?: InteractionMode;
+  replyLangMode?: ReplyLanguageMode;
   speakerRole?: LangCode;
   targetLang?: LangCode;
   channelMode?: ChannelMode;
@@ -255,4 +317,5 @@ export interface UserPreferences {
   ttsEnabled?: boolean;
   halfDuplexGuard?: boolean;
   autoLearnEnabled?: boolean;
+  memoryEngine?: MemoryEngineId;
 }

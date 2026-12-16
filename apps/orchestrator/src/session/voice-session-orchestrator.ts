@@ -4,14 +4,17 @@ import {
   ClientControlMessageSchema,
   detectScript,
   encodeTtsAudioFrame,
-  resolveDefaultTargetLang,
+  resolveTurnTargetLanguage,
   type AiRuntimeConfig,
   type ChannelMode,
   type DialectHint,
   type DomainMode,
+  type InteractionMode,
   type LangCode,
   type LatencyMetrics,
+  type ReplyLanguageMode,
   type ServerControlEvent,
+  type UserRole,
   type VoiceGender,
 } from "@voice-rag/shared";
 import type { OrchestratorConfig } from "../config.js";
@@ -33,10 +36,13 @@ export interface OrchestratorDeps {
   tts: DualTtsEngine;
   localStore?: LocalPersistenceStore;
   userId?: string;
+  userRole?: UserRole;
 }
 
 export class VoiceSessionOrchestrator {
   private sessionId: string = crypto.randomUUID();
+  private interactionMode: InteractionMode = "translate";
+  private replyLangMode: ReplyLanguageMode = "auto";
   private speakerRole: LangCode = "sin_Sinh";
   private targetLang: LangCode = "tam_Taml";
   private channelMode: ChannelMode = "dual";
@@ -49,9 +55,11 @@ export class VoiceSessionOrchestrator {
 
   private readonly vad: VoiceActivityDetector;
   private activeTurnAbort: AbortController | null = null;
+  private activeTurnId: string | null = null;
   private ttsPlaybackActive = false;
   private audioSeq = 0;
   private lastVadEmitMs = 0;
+  private turnEpoch = 0;
   private turnQueue: Promise<void> = Promise.resolve();
   private readonly learnedSignatures = new Set<string>();
 
@@ -104,9 +112,12 @@ export class VoiceSessionOrchestrator {
   }
 
   async sendSystemStatus(): Promise<void> {
-    const [asrStatus, llmStatus] = await Promise.all([
+    const [asrStatus, llmStatus, memStatus] = await Promise.all([
       this.deps.asr.refreshHealth(),
       this.deps.llm.refreshHealth(),
+      typeof this.deps.mcp.getMemoryEngineStatus === "function"
+        ? this.deps.mcp.getMemoryEngineStatus().catch(() => null)
+        : Promise.resolve(null),
     ]);
     const ttsStatus = this.deps.tts.getStatus();
     const publicAi = this.deps.llm.getPublicSettings();
@@ -125,6 +136,9 @@ export class VoiceSessionOrchestrator {
         ttsTa: ttsStatus.ttsTa,
         ttsEn: ttsStatus.ttsEn,
         ttsVoices: ttsStatus.ttsVoices,
+        memoryEngine: memStatus?.engine ?? "openviking",
+        memoryEngineMode: memStatus?.mode ?? "embedded",
+        memoryExternalOk: memStatus?.externalConnected ?? true,
       },
       timestamp: Date.now(),
     });
@@ -163,12 +177,28 @@ export class VoiceSessionOrchestrator {
     const msg = result.data;
     switch (msg.type) {
       case "session_config":
+        if (this.deps.localStore && this.deps.userId) {
+          try {
+            this.deps.localStore.assertSessionOwnership(
+              this.deps.userId,
+              this.deps.userRole ?? "user",
+              msg.sessionId
+            );
+          } catch {
+            this.sendError("FORBIDDEN", "Session ID belongs to another user.", true);
+            return;
+          }
+        }
         this.sessionId = msg.sessionId;
+        this.interactionMode = msg.interactionMode ?? "translate";
+        this.replyLangMode = msg.replyLangMode ?? "auto";
         this.speakerRole = msg.speakerRole;
-        this.targetLang =
-          msg.targetLang && msg.targetLang !== msg.speakerRole
-            ? msg.targetLang
-            : resolveDefaultTargetLang(msg.speakerRole);
+        this.targetLang = resolveTurnTargetLanguage({
+          srcLang: msg.speakerRole,
+          configuredTargetLang: msg.targetLang,
+          interactionMode: this.interactionMode,
+          replyLangMode: this.replyLangMode,
+        });
         this.channelMode = msg.channelMode;
         this.domain = msg.domain;
         this.dialect = msg.dialect;
@@ -176,10 +206,17 @@ export class VoiceSessionOrchestrator {
         this.ttsEnabled = msg.ttsEnabled;
         this.autoLearnEnabled = msg.autoLearnEnabled ?? true;
         if (msg.aiConfig) {
-          this.aiConfigOverride = msg.aiConfig;
-          this.deps.llm.updateDefaultConfig(msg.aiConfig);
+          const canEditGlobal = !this.deps.userRole || this.deps.userRole === "superadmin";
+          if (canEditGlobal) {
+            this.aiConfigOverride = msg.aiConfig;
+            this.deps.llm.updateDefaultConfig(msg.aiConfig);
+          }
         }
         void this.sendSystemStatus();
+        break;
+
+      case "barge_in":
+        this.interruptActiveTurn("barge_in");
         break;
 
       case "flush_audio":
@@ -187,22 +224,27 @@ export class VoiceSessionOrchestrator {
         break;
 
       case "text_turn": {
+        const turnMode = msg.interactionMode ?? this.interactionMode;
+        const turnReplyMode = msg.replyLangMode ?? this.replyLangMode;
         const inferredRole =
           msg.speakerRole ??
           (this.channelMode === "auto"
             ? detectScript(msg.text) ?? this.speakerRole
             : this.speakerRole);
-        const resolvedTgt =
-          msg.targetLang && msg.targetLang !== inferredRole
-            ? msg.targetLang
-            : this.targetLang !== inferredRole
-              ? this.targetLang
-              : resolveDefaultTargetLang(inferredRole);
+        const resolvedTgt = resolveTurnTargetLanguage({
+          srcLang: inferredRole,
+          configuredTargetLang: msg.targetLang ?? this.targetLang,
+          interactionMode: turnMode,
+          replyLangMode: turnReplyMode,
+        });
 
         this.interruptActiveTurn("reset");
+        const myEpoch = ++this.turnEpoch;
         this.enqueueTurn(() =>
-          this.runTranslationAndTtsPipeline({
+          this.runTurnPipeline({
             turnId: crypto.randomUUID(),
+            epoch: myEpoch,
+            interactionMode: turnMode,
             text: msg.text.trim(),
             srcLang: inferredRole,
             tgtLang: resolvedTgt,
@@ -255,14 +297,18 @@ export class VoiceSessionOrchestrator {
   }
 
   private interruptActiveTurn(reason: "barge_in" | "reset"): void {
+    this.turnEpoch++;
+    const interruptedTurnId = this.activeTurnId ?? undefined;
     if (this.activeTurnAbort) {
       this.activeTurnAbort.abort();
       this.activeTurnAbort = null;
     }
+    this.activeTurnId = null;
     this.ttsPlaybackActive = false;
     this.sendJson({
       type: "interrupt_playback",
       reason,
+      turnId: interruptedTurnId,
       timestamp: Date.now(),
     });
   }
@@ -280,12 +326,21 @@ export class VoiceSessionOrchestrator {
 
   private async handleSpeechUtterance(samples: Float32Array): Promise<void> {
     const turnId = crypto.randomUUID();
+    const myEpoch = ++this.turnEpoch;
+    const modeAtStart = this.interactionMode;
     const asrRes = await this.deps.asr.transcribeUtterance(
       samples,
       this.speakerRole,
       this.targetLang,
-      this.channelMode
+      this.channelMode,
+      modeAtStart,
+      this.replyLangMode
     );
+
+    if (myEpoch !== this.turnEpoch) {
+      // Interrupted while ASR was still transcribing
+      return;
+    }
 
     if (!asrRes) {
       this.sendError(
@@ -296,8 +351,10 @@ export class VoiceSessionOrchestrator {
       return;
     }
 
-    await this.runTranslationAndTtsPipeline({
+    await this.runTurnPipeline({
       turnId,
+      epoch: myEpoch,
+      interactionMode: modeAtStart,
       text: asrRes.text,
       srcLang: asrRes.srcLang,
       tgtLang: asrRes.tgtLang,
@@ -307,8 +364,10 @@ export class VoiceSessionOrchestrator {
     });
   }
 
-  private async runTranslationAndTtsPipeline(params: {
+  private async runTurnPipeline(params: {
     turnId: string;
+    epoch: number;
+    interactionMode: InteractionMode;
     text: string;
     srcLang: LangCode;
     tgtLang: LangCode;
@@ -316,9 +375,12 @@ export class VoiceSessionOrchestrator {
     vadEndpointMs: number;
     asrMs: number;
   }): Promise<void> {
+    if (params.epoch !== this.turnEpoch) return;
+
     const turnStart = performance.now();
     const abortController = new AbortController();
     this.activeTurnAbort = abortController;
+    this.activeTurnId = params.turnId;
     const { signal } = abortController;
 
     try {
@@ -331,41 +393,65 @@ export class VoiceSessionOrchestrator {
         tgtLang: params.tgtLang,
         confidence: params.confidence,
         isPartial: false,
+        interactionMode: params.interactionMode,
         timestamp: Date.now(),
       });
 
-      const [mcpOutcome, nmtOutcome] = await Promise.all([
-        this.deps.mcp.retrieveContextWithWatchdog(
-          {
-            session_id: this.sessionId,
-            source_text: params.text,
-            src_lang: params.srcLang,
-            tgt_lang: params.tgtLang,
-            domain: this.domain,
-            dialect_hint: this.dialect,
-            top_k: 5,
-          },
-          this.deps.config.mcpTimeoutMs
-        ),
-        this.deps.nmt.translate(params.text, params.srcLang, params.tgtLang),
-      ]);
-
-      if (signal.aborted) return;
-
-      const tokenGen = this.deps.llm.streamRefinedTokens(
+      const isConversation = params.interactionMode === "conversation";
+      const mcpPromise = this.deps.mcp.retrieveContextWithWatchdog(
         {
-          srcLang: params.srcLang,
-          tgtLang: params.tgtLang,
+          session_id: this.sessionId,
+          source_text: params.text,
+          src_lang: params.srcLang,
+          tgt_lang: params.tgtLang,
           domain: this.domain,
-          dialect: this.dialect,
-          rawAsrText: params.text,
-          nllbDraft: nmtOutcome.draftText,
-          context: mcpOutcome.context,
-          signal,
-          aiConfigOverride: this.aiConfigOverride,
+          dialect_hint: this.dialect,
+          top_k: 5,
+          interaction_mode: params.interactionMode,
         },
-        mcpOutcome.timedOut
+        this.deps.config.mcpTimeoutMs
       );
+
+      const nmtPromise = isConversation
+        ? Promise.resolve({ draftText: "", nllbMs: 0, usedFallbackPassThrough: false })
+        : this.deps.nmt.translate(params.text, params.srcLang, params.tgtLang);
+
+      const [mcpOutcome, nmtOutcome] = await Promise.all([mcpPromise, nmtPromise]);
+
+      if (signal.aborted || params.epoch !== this.turnEpoch) return;
+
+      const tokenGen = isConversation
+        ? this.deps.llm.streamConversationalReply(
+            {
+              srcLang: params.srcLang,
+              tgtLang: params.tgtLang,
+              domain: this.domain,
+              dialect: this.dialect,
+              userText: params.text,
+              context: mcpOutcome.context,
+              signal,
+              aiConfigOverride: this.aiConfigOverride,
+              offlineTranslateFn: async (txt, sLang, tLang) => {
+                const res = await this.deps.nmt.translate(txt, sLang, tLang);
+                return res.draftText;
+              },
+            },
+            mcpOutcome.timedOut
+          )
+        : this.deps.llm.streamRefinedTokens(
+            {
+              srcLang: params.srcLang,
+              tgtLang: params.tgtLang,
+              domain: this.domain,
+              dialect: this.dialect,
+              rawAsrText: params.text,
+              nllbDraft: nmtOutcome.draftText,
+              context: mcpOutcome.context,
+              signal,
+              aiConfigOverride: this.aiConfigOverride,
+            },
+            mcpOutcome.timedOut
+          );
 
       const clauseTransform = createClauseChunkerTransform(
         this.deps.config.maxClauseChars
@@ -391,15 +477,19 @@ export class VoiceSessionOrchestrator {
               llmStats = step.value;
               break;
             }
-            if (signal.aborted) break;
+            if (signal.aborted || params.epoch !== this.turnEpoch) break;
             accumulated += step.value;
             this.sendJson({
               type: "transcript_target_delta",
               turnId: params.turnId,
               delta: step.value,
               accumulated,
-              baselineDraft: nmtOutcome.draftText,
+              baselineDraft: isConversation ? undefined : nmtOutcome.draftText,
               isFinal: false,
+              interactionMode: params.interactionMode,
+              memoryEngine: mcpOutcome.context.engine_used,
+              profileSummary: mcpOutcome.context.profile_summary,
+              reflectiveInsights: mcpOutcome.context.reflective_insights,
               appliedGlossaries: mcpOutcome.context.glossary_matches,
               appliedKnowledge: mcpOutcome.context.knowledge_matches,
               appliedMemories: mcpOutcome.context.memory_matches,
@@ -419,7 +509,7 @@ export class VoiceSessionOrchestrator {
       try {
         while (true) {
           const { value: clause, done } = await reader.read();
-          if (done || signal.aborted) break;
+          if (done || signal.aborted || params.epoch !== this.turnEpoch) break;
           if (!clause || !this.ttsEnabled) continue;
 
           const ttsStart = performance.now();
@@ -429,7 +519,7 @@ export class VoiceSessionOrchestrator {
             this.voiceGender,
             signal
           );
-          if (signal.aborted) break;
+          if (signal.aborted || params.epoch !== this.turnEpoch) break;
 
           if (sent && ttsFirstChunkMs === 0) {
             ttsFirstChunkMs = Math.round(performance.now() - ttsStart);
@@ -441,7 +531,7 @@ export class VoiceSessionOrchestrator {
         this.ttsPlaybackActive = false;
       }
 
-      if (signal.aborted) return;
+      if (signal.aborted || params.epoch !== this.turnEpoch) return;
 
       const finalTargetText =
         llmStats.fullText || accumulated.trim() || nmtOutcome.draftText;
@@ -451,9 +541,13 @@ export class VoiceSessionOrchestrator {
         turnId: params.turnId,
         delta: "",
         accumulated: finalTargetText,
-        baselineDraft: nmtOutcome.draftText,
+        baselineDraft: isConversation ? undefined : nmtOutcome.draftText,
         isFinal: true,
         fallbackUsed: llmStats.fallbackMode !== "none",
+        interactionMode: params.interactionMode,
+        memoryEngine: mcpOutcome.context.engine_used,
+        profileSummary: mcpOutcome.context.profile_summary,
+        reflectiveInsights: mcpOutcome.context.reflective_insights,
         appliedGlossaries: mcpOutcome.context.glossary_matches,
         appliedKnowledge: mcpOutcome.context.knowledge_matches,
         appliedMemories: mcpOutcome.context.memory_matches,
@@ -499,7 +593,8 @@ export class VoiceSessionOrchestrator {
           sourceText: params.text,
           confidence: params.confidence,
           targetText: finalTargetText,
-          baselineDraft: nmtOutcome.draftText,
+          baselineDraft: isConversation ? undefined : nmtOutcome.draftText,
+          interactionMode: params.interactionMode,
           appliedGlossaries: mcpOutcome.context.glossary_matches,
           appliedKnowledge: mcpOutcome.context.knowledge_matches,
           appliedMemories: mcpOutcome.context.memory_matches,
@@ -516,6 +611,7 @@ export class VoiceSessionOrchestrator {
         raw_asr_text: params.text,
         refined_target_text: finalTargetText,
         applied_glossary_ids: mcpOutcome.context.glossary_matches.map((g) => g.id),
+        interaction_mode: params.interactionMode,
       });
 
       if (this.autoLearnEnabled) {
@@ -525,11 +621,13 @@ export class VoiceSessionOrchestrator {
           nllbDraft: nmtOutcome.draftText,
           srcLang: params.srcLang,
           tgtLang: params.tgtLang,
+          interactionMode: params.interactionMode,
         });
       }
     } finally {
       if (this.activeTurnAbort === abortController) {
         this.activeTurnAbort = null;
+        this.activeTurnId = null;
       }
       this.ttsPlaybackActive = false;
     }
@@ -594,35 +692,43 @@ export class VoiceSessionOrchestrator {
     nllbDraft: string;
     srcLang: LangCode;
     tgtLang: LangCode;
+    interactionMode?: InteractionMode;
   }): Promise<void> {
     const cleanSrc = params.srcText.trim();
     const cleanTgt = params.targetText.trim();
     if (!cleanSrc || !cleanTgt) return;
 
+    const isConversation = params.interactionMode === "conversation";
     const meaningfullyRefined =
+      !isConversation &&
       cleanTgt.toLowerCase() !== params.nllbDraft.trim().toLowerCase() &&
       cleanSrc.length <= 120;
     const isSubstantiveContext = cleanSrc.length >= 16;
 
     if (!meaningfullyRefined && !isSubstantiveContext) return;
 
-    const sig = `${params.srcLang}:${cleanSrc.toLowerCase()}=>${params.tgtLang}:${cleanTgt.toLowerCase()}`;
+    const sig = `${params.interactionMode ?? "translate"}:${params.srcLang}:${cleanSrc.toLowerCase()}=>${params.tgtLang}:${cleanTgt.toLowerCase()}`;
     if (this.learnedSignatures.has(sig)) return;
     this.learnedSignatures.add(sig);
 
     try {
       const saved = await this.deps.mcp.saveMemory({
         sessionId: this.sessionId,
-        title: `Auto (${params.srcLang}->${params.tgtLang}): ${cleanSrc.slice(0, 40)}`,
-        content: `${cleanSrc} => ${cleanTgt}`,
+        title: isConversation
+          ? `Chat (${params.srcLang}): ${cleanSrc.slice(0, 42)}`
+          : `Auto (${params.srcLang}->${params.tgtLang}): ${cleanSrc.slice(0, 40)}`,
+        content: isConversation ? cleanSrc : `${cleanSrc} => ${cleanTgt}`,
         tags: [
           "auto-learned",
+          isConversation ? "conversation-turn" : "refined-pair",
           this.domain,
-          ...(meaningfullyRefined ? ["refined-pair"] : []),
         ],
         lang: params.srcLang,
       });
       if (saved) {
+        if (this.deps.localStore && this.deps.userId) {
+          this.deps.localStore.recordMemoryOwner(saved.memory_id, this.deps.userId);
+        }
         this.sendJson({
           type: "self_update_learned",
           memory: saved,
