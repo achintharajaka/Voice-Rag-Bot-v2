@@ -1,4 +1,13 @@
+import fs from "node:fs";
 import path from "node:path";
+import type { AiProviderId, LangCode, VoiceGender } from "@voice-rag/shared";
+
+export interface VoiceModelPaths {
+  modelPath: string;
+  tokensPath: string;
+  mode: "piper" | "mms";
+  espeakVoice: "si" | "ta" | "en-us";
+}
 
 export interface OrchestratorConfig {
   host: string;
@@ -12,16 +21,19 @@ export interface OrchestratorConfig {
 
   whisperSiUrl: string;
   whisperTaUrl: string;
+  whisperEnUrl?: string;
   asrTimeoutMs: number;
   asrFallbackOnnx: boolean;
 
   nllbModel: string;
   nllbDtype: string;
 
-  llmProvider: "ollama" | "llama_cpp";
+  llmProvider: AiProviderId;
+  aiModel: string;
   ollamaHost: string;
-  ollamaModel: string;
   llamaCppUrl: string;
+  providerApiKeys: Partial<Record<AiProviderId, string>>;
+  providerBaseUrls: Partial<Record<AiProviderId, string>>;
 
   mcpTimeoutMs: number;
   llmFirstTokenTimeoutMs: number;
@@ -30,44 +42,145 @@ export interface OrchestratorConfig {
   mcpHttpUrl?: string;
   mcpServerEntry: string;
 
-  ttsSiModel: string;
-  ttsSiTokens: string;
-  ttsSiMode: "piper" | "mms";
-  ttsTaModel: string;
-  ttsTaTokens: string;
-  ttsTaMode: "piper" | "mms";
+  ttsVoices: Record<LangCode, Record<VoiceGender, VoiceModelPaths>>;
   ttsNumThreads: number;
 }
 
+function firstExisting(candidates: string[], fallback: string): string {
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c;
+  }
+  return fallback;
+}
+
 export function loadOrchestratorConfig(): OrchestratorConfig {
-  const llmProviderRaw = (process.env.LLM_PROVIDER ?? "ollama").toLowerCase();
-  const llmProvider: OrchestratorConfig["llmProvider"] =
-    llmProviderRaw === "llama_cpp" ? "llama_cpp" : "ollama";
+  const rawProvider = (process.env.LLM_PROVIDER ?? "ollama").toLowerCase() as AiProviderId;
+  const validProviders: AiProviderId[] = [
+    "ollama",
+    "llama_cpp",
+    "local_nllb",
+    "gemini",
+    "claude",
+    "openai",
+    "grok",
+    "openai_compatible",
+  ];
+  const llmProvider: AiProviderId = validProviders.includes(rawProvider)
+    ? rawProvider
+    : "ollama";
+
+  const modelsRoot = path.resolve(process.env.MODELS_DIR ?? "./models");
+  const ttsRoot = path.join(modelsRoot, "tts");
+
+  const siFemaleModel = firstExisting(
+    [
+      process.env.TTS_SI_FEMALE_MODEL ?? "",
+      path.join(ttsRoot, "si", "female", "si_LK-sinhala-medium.onnx"),
+      process.env.TTS_SI_MODEL ?? "",
+      path.join(ttsRoot, "si", "si_LK-sinhala-medium.onnx"),
+    ],
+    path.join(ttsRoot, "si", "si_LK-sinhala-medium.onnx")
+  );
+  const siFemaleTokens = firstExisting(
+    [
+      process.env.TTS_SI_FEMALE_TOKENS ?? "",
+      path.join(ttsRoot, "si", "female", "tokens.txt"),
+      process.env.TTS_SI_TOKENS ?? "",
+      path.join(ttsRoot, "si", "tokens.txt"),
+    ],
+    path.join(ttsRoot, "si", "tokens.txt")
+  );
+
+  const siMaleModel = path.resolve(
+    process.env.TTS_SI_MALE_MODEL ?? path.join(ttsRoot, "si", "male", "model.onnx")
+  );
+  const siMaleTokens = path.resolve(
+    process.env.TTS_SI_MALE_TOKENS ?? path.join(ttsRoot, "si", "male", "tokens.txt")
+  );
+
+  const taFemalePiperModel = path.join(
+    ttsRoot,
+    "ta",
+    "female",
+    "ta_IN-HemaLatha-medium.onnx"
+  );
+  const taFemalePiperTokens = path.join(ttsRoot, "ta", "female", "tokens.txt");
+  const taFallbackMmsModel = path.resolve(
+    process.env.TTS_TA_MODEL ?? path.join(ttsRoot, "ta", "model.onnx")
+  );
+  const taFallbackMmsTokens = path.resolve(
+    process.env.TTS_TA_TOKENS ?? path.join(ttsRoot, "ta", "tokens.txt")
+  );
+  const taFemaleUsesPiper =
+    fs.existsSync(taFemalePiperModel) && fs.existsSync(taFemalePiperTokens);
+
+  const taMaleModel = path.resolve(
+    process.env.TTS_TA_MALE_MODEL ??
+      path.join(ttsRoot, "ta", "male", "ta_IN-ValluvarNeural-medium.onnx")
+  );
+  const taMaleTokens = path.resolve(
+    process.env.TTS_TA_MALE_TOKENS ?? path.join(ttsRoot, "ta", "male", "tokens.txt")
+  );
+
+  const enFemaleModel = path.resolve(
+    process.env.TTS_EN_FEMALE_MODEL ??
+      path.join(ttsRoot, "en", "female", "en_US-amy-medium.onnx")
+  );
+  const enFemaleTokens = path.resolve(
+    process.env.TTS_EN_FEMALE_TOKENS ?? path.join(ttsRoot, "en", "female", "tokens.txt")
+  );
+
+  const enMaleModel = path.resolve(
+    process.env.TTS_EN_MALE_MODEL ??
+      path.join(ttsRoot, "en", "male", "en_US-ryan-medium.onnx")
+  );
+  const enMaleTokens = path.resolve(
+    process.env.TTS_EN_MALE_TOKENS ?? path.join(ttsRoot, "en", "male", "tokens.txt")
+  );
 
   return {
     host: process.env.ORCHESTRATOR_HOST ?? "127.0.0.1",
-    port: Number(process.env.ORCHESTRATOR_PORT ?? "3000"),
-    hfCacheDir: path.resolve(process.env.HF_CACHE_DIR ?? "./models/hf-cache"),
+    port: Number(process.env.ORCHESTRATOR_PORT ?? "3456"),
+    hfCacheDir: path.resolve(process.env.HF_CACHE_DIR ?? path.join(modelsRoot, "hf-cache")),
     hfLocalOnly: process.env.HF_LOCAL_ONLY === "true",
 
-    vadModelPath: path.resolve(process.env.VAD_MODEL_PATH ?? "./models/vad/silero_vad.onnx"),
+    vadModelPath: path.resolve(
+      process.env.VAD_MODEL_PATH ?? path.join(modelsRoot, "vad", "silero_vad.onnx")
+    ),
     vadThreshold: Number(process.env.VAD_THRESHOLD ?? "0.5"),
     vadTrailSilenceMs: Number(process.env.VAD_TRAIL_SILENCE_MS ?? "350"),
 
     whisperSiUrl: process.env.WHISPER_SI_URL ?? "http://127.0.0.1:8081",
     whisperTaUrl: process.env.WHISPER_TA_URL ?? "http://127.0.0.1:8082",
-    asrTimeoutMs: Number(process.env.ASR_TIMEOUT_MS ?? "2500"),
-    asrFallbackOnnx: process.env.ASR_FALLBACK_ONNX !== "false",
+    whisperEnUrl: process.env.WHISPER_EN_URL || undefined,
+    asrTimeoutMs: Number(process.env.ASR_TIMEOUT_MS ?? "10000"),
+    asrFallbackOnnx: process.env.ASR_FALLBACK_ONNX === "true",
 
     nllbModel: process.env.NLLB_MODEL ?? "Xenova/nllb-200-distilled-600M",
     nllbDtype: process.env.NLLB_DTYPE ?? "q8",
 
     llmProvider,
+    aiModel:
+      process.env.AI_MODEL ??
+      process.env.OLLAMA_MODEL ??
+      "qwen2.5:3b-instruct-q4_K_M",
     ollamaHost: process.env.OLLAMA_HOST ?? "http://127.0.0.1:11434",
-    ollamaModel: process.env.OLLAMA_MODEL ?? "qwen2.5:3b-instruct-q4_K_M",
     llamaCppUrl: process.env.LLAMA_CPP_URL ?? "http://127.0.0.1:8083",
+    providerApiKeys: {
+      gemini: process.env.GEMINI_API_KEY || undefined,
+      claude: process.env.ANTHROPIC_API_KEY || undefined,
+      openai: process.env.OPENAI_API_KEY || undefined,
+      grok: process.env.XAI_API_KEY || undefined,
+      openai_compatible: process.env.OPENAI_COMPATIBLE_API_KEY || undefined,
+    },
+    providerBaseUrls: {
+      ollama: process.env.OLLAMA_HOST ?? "http://127.0.0.1:11434",
+      llama_cpp: process.env.LLAMA_CPP_URL ?? "http://127.0.0.1:8083",
+      openai_compatible:
+        process.env.OPENAI_COMPATIBLE_BASE_URL ?? "https://openrouter.ai/api/v1",
+    },
 
-    mcpTimeoutMs: Number(process.env.MCP_TIMEOUT_MS ?? "200"),
+    mcpTimeoutMs: Number(process.env.MCP_TIMEOUT_MS ?? "800"),
     llmFirstTokenTimeoutMs: Number(process.env.LLM_FIRST_TOKEN_TIMEOUT_MS ?? "800"),
     maxClauseChars: Number(process.env.MAX_CLAUSE_CHARS ?? "65"),
 
@@ -76,16 +189,58 @@ export function loadOrchestratorConfig(): OrchestratorConfig {
       process.env.MCP_SERVER_ENTRY ?? "../mcp-server/dist/index.js"
     ),
 
-    ttsSiModel: path.resolve(
-      process.env.TTS_SI_MODEL ?? "./models/tts/si/si_LK-sinhala-medium.onnx"
-    ),
-    ttsSiTokens: path.resolve(
-      process.env.TTS_SI_TOKENS ?? "./models/tts/si/tokens.txt"
-    ),
-    ttsSiMode: process.env.TTS_SI_MODE === "mms" ? "mms" : "piper",
-    ttsTaModel: path.resolve(process.env.TTS_TA_MODEL ?? "./models/tts/ta/model.onnx"),
-    ttsTaTokens: path.resolve(process.env.TTS_TA_TOKENS ?? "./models/tts/ta/tokens.txt"),
-    ttsTaMode: process.env.TTS_TA_MODE === "piper" ? "piper" : "mms",
+    ttsVoices: {
+      sin_Sinh: {
+        female: {
+          modelPath: siFemaleModel,
+          tokensPath: siFemaleTokens,
+          mode: process.env.TTS_SI_MODE === "mms" ? "mms" : "piper",
+          espeakVoice: "si",
+        },
+        male: {
+          modelPath: siMaleModel,
+          tokensPath: siMaleTokens,
+          mode: "piper",
+          espeakVoice: "si",
+        },
+      },
+      tam_Taml: {
+        female: {
+          modelPath: taFemaleUsesPiper
+            ? taFemalePiperModel
+            : taFallbackMmsModel,
+          tokensPath: taFemaleUsesPiper
+            ? taFemalePiperTokens
+            : taFallbackMmsTokens,
+          mode: taFemaleUsesPiper
+            ? "piper"
+            : process.env.TTS_TA_MODE === "piper"
+              ? "piper"
+              : "mms",
+          espeakVoice: "ta",
+        },
+        male: {
+          modelPath: taMaleModel,
+          tokensPath: taMaleTokens,
+          mode: "piper",
+          espeakVoice: "ta",
+        },
+      },
+      eng_Latn: {
+        female: {
+          modelPath: enFemaleModel,
+          tokensPath: enFemaleTokens,
+          mode: "piper",
+          espeakVoice: "en-us",
+        },
+        male: {
+          modelPath: enMaleModel,
+          tokensPath: enMaleTokens,
+          mode: "piper",
+          espeakVoice: "en-us",
+        },
+      },
+    },
     ttsNumThreads: Number(process.env.TTS_NUM_THREADS ?? "4"),
   };
 }

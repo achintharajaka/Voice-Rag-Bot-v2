@@ -1,59 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity,
-  BookOpen,
   Database,
-  Languages,
   Mic,
-  MicOff,
-  Plus,
-  Send,
+  Moon,
   ShieldAlert,
-  Trash2,
-  Volume2,
-  VolumeX,
+  Sparkles,
+  Sun,
 } from "lucide-react";
-import type {
-  ChannelMode,
-  DialectHint,
-  DomainMode,
-  GlossaryMatchSummary,
-  GlossaryRecord,
-  LangCode,
-  LatencyMetrics,
-  ServerControlEvent,
-  SubsystemHealth,
+import {
+  PROVIDER_CATALOG,
+  type AiProviderId,
+  type AiRuntimeConfig,
+  type ChannelMode,
+  type DialectHint,
+  type DomainMode,
+  type GlossaryRecord,
+  type KnowledgeDocumentSummary,
+  type LangCode,
+  type LatencyMetrics,
+  type MemoryRecord,
+  type ServerControlEvent,
+  type SubsystemHealth,
+  type VoiceGender,
 } from "@voice-rag/shared";
+import { BrandIcon } from "./components/BrandIcon.js";
+import { MemoryView } from "./components/MemoryView.js";
+import { ModelsView } from "./components/ModelsView.js";
+import { StudioView } from "./components/StudioView.js";
 import { VoiceWebSocketClient, type SessionSettings } from "./lib/audio-client.js";
-
-interface ConversationTurn {
-  turnId: string;
-  srcLang: LangCode;
-  tgtLang: LangCode;
-  sourceText: string;
-  confidence: number;
-  targetText: string;
-  baselineDraft?: string;
-  isFinal: boolean;
-  fallbackUsed?: boolean;
-  appliedGlossaries: GlossaryMatchSummary[];
-  metrics?: LatencyMetrics;
-  timestamp: number;
-}
-
-const SI_PRESETS = [
-  "මට පපුවේ මහන්සිය තියෙනවා",
-  "බෙහෙත් පෙති දවසට කී වරක් ගන්න ඕනෑද?",
-  "ග්‍රාම නිලධාරී පදිංචි සහතිකය ගන්න ආවා",
-  "මහේස්ත්‍රාත් අධිකරණයට දිවුරුම් ප්‍රකාශය ඉදිරිපත් කරන්න",
-];
-
-const TA_PRESETS = [
-  "எனக்கு நெஞ்சு அடைப்பும் மூச்சு வாங்குதலும் இருக்கு",
-  "குளிசை எப்ப சாப்பிட வேணும்?",
-  "பிரதேச செயலகத்தில் பிறப்புச் சான்றிதழ் வேண்டும்",
-  "நீதவான் நீதிமன்றத்தில் சத்தியக் கடதாசி தாக்கல் செய்ய வேண்டும்",
-];
+import type { AppTab, ConversationTurn } from "./lib/ui-types.js";
 
 function createUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -62,14 +37,69 @@ function createUuid(): string {
   return `sess-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+function readStoredAiConfigs(): {
+  activeProvider: AiProviderId;
+  models: Partial<Record<AiProviderId, string>>;
+  keys: Partial<Record<AiProviderId, string>>;
+  baseUrls: Partial<Record<AiProviderId, string>>;
+} {
+  try {
+    const raw =
+      localStorage.getItem("voicerag.aiSettings.v1") ??
+      localStorage.getItem("lankavoice.aiSettings.v1");
+    if (raw) {
+      return JSON.parse(raw);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {
+    activeProvider: "ollama",
+    models: { ollama: PROVIDER_CATALOG.ollama.defaultModels[0] },
+    keys: {},
+    baseUrls: {},
+  };
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? "");
+      const idx = result.indexOf(",");
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
 export function App() {
-  const [activeTab, setActiveTab] = useState<"interpreter" | "glossaries">("interpreter");
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    const saved =
+      localStorage.getItem("voicerag.theme") ??
+      localStorage.getItem("lankavoice.theme");
+    if (saved === "light" || saved === "dark") return saved;
+    return window.matchMedia?.("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light";
+  });
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("voicerag.theme", theme);
+  }, [theme]);
+
+  const [activeTab, setActiveTab] = useState<AppTab>("studio");
   const [connected, setConnected] = useState(false);
   const [sessionId, setSessionId] = useState<string>(() => createUuid());
+
   const [speakerRole, setSpeakerRole] = useState<LangCode>("sin_Sinh");
+  const [targetLang, setTargetLang] = useState<LangCode>("tam_Taml");
   const [channelMode, setChannelMode] = useState<ChannelMode>("dual");
   const [domain, setDomain] = useState<DomainMode>("medical");
   const [dialect, setDialect] = useState<DialectHint>("jaffna_ta");
+  const [voiceGender, setVoiceGender] = useState<VoiceGender>("female");
   const [ttsEnabled, setTtsEnabled] = useState(true);
   const [halfDuplexGuard, setHalfDuplexGuard] = useState(false);
 
@@ -78,40 +108,98 @@ export function App() {
   const [vadRms, setVadRms] = useState(0);
   const [ttsPlaying, setTtsPlaying] = useState(false);
 
-  const [siInput, setSiInput] = useState("");
-  const [taInput, setTaInput] = useState("");
   const [turns, setTurns] = useState<ConversationTurn[]>([]);
   const [lastMetrics, setLastMetrics] = useState<LatencyMetrics | null>(null);
   const [health, setHealth] = useState<SubsystemHealth | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
+  const [statusToast, setStatusToast] = useState<string | null>(null);
 
-  // Glossaries tab state
+  // Multi-provider AI state
+  const storedAi = useMemo(() => readStoredAiConfigs(), []);
+  const [aiProvider, setAiProvider] = useState<AiProviderId>(storedAi.activeProvider);
+  const [providerModelsMap, setProviderModelsMap] = useState<
+    Partial<Record<AiProviderId, string>>
+  >(storedAi.models);
+  const [providerKeysMap, setProviderKeysMap] = useState<
+    Partial<Record<AiProviderId, string>>
+  >(storedAi.keys);
+  const [providerBaseUrlsMap, setProviderBaseUrlsMap] = useState<
+    Partial<Record<AiProviderId, string>>
+  >(storedAi.baseUrls);
+  const [availableModels, setAvailableModels] = useState<string[]>(
+    PROVIDER_CATALOG[storedAi.activeProvider].defaultModels
+  );
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [aiCheckMessage, setAiCheckMessage] = useState<string | null>(null);
+
+  // Knowledge, Memory & Glossaries state
+  const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDocumentSummary[]>([]);
+  const [memories, setMemories] = useState<MemoryRecord[]>([]);
   const [glossaries, setGlossaries] = useState<GlossaryRecord[]>([]);
-  const [glossarySearch, setGlossarySearch] = useState("");
-  const [newGlossary, setNewGlossary] = useState({
-    id: "",
-    domain: "medical" as DomainMode,
-    dialect: "jaffna_ta" as DialectHint,
-    sinhala_term: "",
-    tamil_standard: "",
-    tamil_dialect: "",
-    english_alias: "",
-    context_note: "",
-  });
+  const [ingesting, setIngesting] = useState(false);
 
   const clientRef = useRef<VoiceWebSocketClient | null>(null);
+
+  const activeAiModel =
+    providerModelsMap[aiProvider] || PROVIDER_CATALOG[aiProvider].defaultModels[0] || "";
+
+  const activeAiConfig: AiRuntimeConfig = useMemo(
+    () => ({
+      provider: aiProvider,
+      model: activeAiModel,
+      apiKey: providerKeysMap[aiProvider] || undefined,
+      baseUrl:
+        providerBaseUrlsMap[aiProvider] || PROVIDER_CATALOG[aiProvider].defaultBaseUrl,
+      temperature: 0.1,
+    }),
+    [aiProvider, activeAiModel, providerKeysMap, providerBaseUrlsMap]
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        "voicerag.aiSettings.v1",
+        JSON.stringify({
+          activeProvider: aiProvider,
+          models: providerModelsMap,
+          keys: providerKeysMap,
+          baseUrls: providerBaseUrlsMap,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [aiProvider, providerModelsMap, providerKeysMap, providerBaseUrlsMap]);
 
   const sessionConfig: SessionSettings = useMemo(
     () => ({
       sessionId,
       speakerRole,
+      targetLang,
       channelMode,
       domain,
       dialect,
+      voiceGender,
       ttsEnabled,
+      aiConfig: activeAiConfig,
     }),
-    [sessionId, speakerRole, channelMode, domain, dialect, ttsEnabled]
+    [
+      sessionId,
+      speakerRole,
+      targetLang,
+      channelMode,
+      domain,
+      dialect,
+      voiceGender,
+      ttsEnabled,
+      activeAiConfig,
+    ]
   );
+
+  const showToast = useCallback((msg: string) => {
+    setStatusToast(msg);
+    window.setTimeout(() => setStatusToast(null), 2800);
+  }, []);
 
   const handleServerEvent = useCallback((evt: ServerControlEvent) => {
     switch (evt.type) {
@@ -150,6 +238,8 @@ export function App() {
               targetText: "",
               isFinal: false,
               appliedGlossaries: [],
+              appliedKnowledge: [],
+              appliedMemories: [],
               timestamp: evt.timestamp,
             },
             ...prev,
@@ -167,8 +257,9 @@ export function App() {
                   baselineDraft: evt.baselineDraft ?? t.baselineDraft,
                   isFinal: evt.isFinal,
                   fallbackUsed: evt.fallbackUsed ?? t.fallbackUsed,
-                  appliedGlossaries:
-                    evt.appliedGlossaries ?? t.appliedGlossaries,
+                  appliedGlossaries: evt.appliedGlossaries ?? t.appliedGlossaries,
+                  appliedKnowledge: evt.appliedKnowledge ?? t.appliedKnowledge,
+                  appliedMemories: evt.appliedMemories ?? t.appliedMemories,
                 }
               : t
           )
@@ -178,9 +269,7 @@ export function App() {
       case "latency_metrics":
         setLastMetrics(evt);
         setTurns((prev) =>
-          prev.map((t) =>
-            t.turnId === evt.turnId ? { ...t, metrics: evt } : t
-          )
+          prev.map((t) => (t.turnId === evt.turnId ? { ...t, metrics: evt } : t))
         );
         break;
 
@@ -198,21 +287,69 @@ export function App() {
   useEffect(() => {
     const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const wsUrl = `${wsProtocol}//${window.location.host}/ws`;
+    let cancelled = false;
+    let connecting = false;
+    let retryTimer: number | undefined;
+    let attempt = 0;
+
+    const clearRetry = () => {
+      if (retryTimer !== undefined) {
+        window.clearTimeout(retryTimer);
+        retryTimer = undefined;
+      }
+    };
+
+    const scheduleRetry = (delayMs: number) => {
+      if (cancelled || connecting || retryTimer !== undefined) return;
+      retryTimer = window.setTimeout(() => {
+        retryTimer = undefined;
+        void tryConnect();
+      }, delayMs);
+    };
+
     const client = new VoiceWebSocketClient(
       handleServerEvent,
-      setConnected,
+      (isConn) => {
+        if (cancelled) return;
+        setConnected(isConn);
+        if (isConn) {
+          attempt = 0;
+          clearRetry();
+          setBannerError(null);
+        } else {
+          scheduleRetry(1500);
+        }
+      },
       setTtsPlaying
     );
     clientRef.current = client;
 
-    void client.connect(wsUrl, sessionConfig).catch((err) => {
-      setBannerError(err instanceof Error ? err.message : String(err));
-    });
+    const tryConnect = async () => {
+      if (cancelled || connecting) return;
+      clearRetry();
+      connecting = true;
+      try {
+        await client.connect(wsUrl, sessionConfig);
+      } catch (err) {
+        if (cancelled) return;
+        attempt++;
+        if (attempt >= 3) {
+          setBannerError(err instanceof Error ? err.message : String(err));
+        }
+        connecting = false;
+        scheduleRetry(1800);
+        return;
+      }
+      connecting = false;
+    };
+
+    void tryConnect();
 
     return () => {
-      client.disconnect();
+      cancelled = true;
+      clearRetry();
+      client.disconnect(true);
     };
-    // Connect once on mount; config updates go via sendSessionConfig below
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handleServerEvent]);
 
@@ -224,6 +361,25 @@ export function App() {
     clientRef.current?.setHalfDuplexGuard(halfDuplexGuard);
   }, [halfDuplexGuard]);
 
+  const loadKnowledgeAndMemories = useCallback(async () => {
+    try {
+      const [kRes, mRes] = await Promise.all([
+        fetch("/api/knowledge"),
+        fetch("/api/memories"),
+      ]);
+      if (kRes.ok) {
+        const kd = (await kRes.json()) as { items: KnowledgeDocumentSummary[] };
+        setKnowledgeDocs(kd.items ?? []);
+      }
+      if (mRes.ok) {
+        const md = (await mRes.json()) as { items: MemoryRecord[] };
+        setMemories(md.items ?? []);
+      }
+    } catch {
+      // ignore offline
+    }
+  }, []);
+
   const loadGlossaries = useCallback(async () => {
     try {
       const res = await fetch("/api/glossaries");
@@ -231,17 +387,32 @@ export function App() {
       const data = (await res.json()) as { items: GlossaryRecord[] };
       setGlossaries(data.items ?? []);
     } catch {
-      // ignore if backend starting
+      // ignore offline
     }
   }, []);
 
   useEffect(() => {
-    if (activeTab === "glossaries") {
+    void loadKnowledgeAndMemories();
+    void loadGlossaries();
+  }, [loadKnowledgeAndMemories, loadGlossaries]);
+
+  useEffect(() => {
+    if (activeTab === "memory") {
+      void loadKnowledgeAndMemories();
       void loadGlossaries();
     }
-  }, [activeTab, loadGlossaries]);
+  }, [activeTab, loadKnowledgeAndMemories, loadGlossaries]);
 
-  const toggleSpeakerMic = async (role: LangCode) => {
+  const getAnalysers = useCallback(
+    () =>
+      clientRef.current?.getAnalysers() ?? {
+        micAnalyser: null,
+        ttsAnalyser: null,
+      },
+    []
+  );
+
+  const toggleSpeakerMic = async (role: LangCode, tgt: LangCode) => {
     const client = clientRef.current;
     if (!client) return;
     setBannerError(null);
@@ -253,6 +424,7 @@ export function App() {
     }
 
     setSpeakerRole(role);
+    setTargetLang(tgt);
     if (!micActive) {
       try {
         await client.startMicrophone();
@@ -265,663 +437,513 @@ export function App() {
     }
   };
 
-  const handleTextSend = (role: LangCode, text: string) => {
+  const handleSwapLanguages = () => {
+    setSpeakerRole(targetLang);
+    setTargetLang(speakerRole);
+  };
+
+  const handleTextSend = (src: LangCode, tgt: LangCode, text: string) => {
     const trimmed = text.trim();
     if (!trimmed) return;
     setBannerError(null);
-    setSpeakerRole(role);
-    clientRef.current?.sendTextTurn(trimmed, role);
-    if (role === "sin_Sinh") setSiInput("");
-    else setTaInput("");
+    setSpeakerRole(src);
+    setTargetLang(tgt);
+    clientRef.current?.sendTextTurn(trimmed, src, tgt);
   };
 
-  const handlePurgeSession = () => {
-    clientRef.current?.clearSession();
-    const nextId = createUuid();
-    setSessionId(nextId);
-    setTurns([]);
-    setLastMetrics(null);
+  const handleSpeakText = (text: string, lang: LangCode) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    setBannerError(null);
+    clientRef.current?.speakText(trimmed, lang, voiceGender);
   };
 
-  const handleCreateGlossary = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newGlossary.sinhala_term.trim() || !newGlossary.tamil_standard.trim()) return;
-    const payload = {
-      ...newGlossary,
-      id: newGlossary.id.trim() || `custom_${Date.now()}`,
-    };
-    const res = await fetch("/api/glossaries", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (res.ok) {
-      setNewGlossary((prev) => ({
-        ...prev,
-        id: "",
-        sinhala_term: "",
-        tamil_standard: "",
-        tamil_dialect: "",
-        english_alias: "",
-        context_note: "",
-      }));
-      await loadGlossaries();
+  const handlePinTurnMemory = async (turn: ConversationTurn) => {
+    try {
+      const res = await fetch("/api/memories", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId,
+          title: `${turn.srcLang} -> ${turn.tgtLang} note`,
+          content: `${turn.sourceText} => ${turn.targetText}`,
+          tags: [domain, dialect],
+          lang: turn.srcLang,
+        }),
+      });
+      if (res.ok) {
+        showToast("Saved turn to persistent OpenViking memory.");
+      }
+    } catch {
+      setBannerError("Failed to save memory.");
     }
   };
 
-  const filteredGlossaries = useMemo(() => {
-    const q = glossarySearch.trim().toLowerCase();
-    return glossaries.filter((g) => {
-      if (!q) return true;
-      return (
-        g.sinhala_term.toLowerCase().includes(q) ||
-        g.tamil_standard.toLowerCase().includes(q) ||
-        g.tamil_dialect.toLowerCase().includes(q) ||
-        g.english_alias.toLowerCase().includes(q) ||
-        g.domain.includes(q) ||
-        g.dialect.includes(q)
-      );
-    });
-  }, [glossaries, glossarySearch]);
+  const handleSelectProvider = (provider: AiProviderId) => {
+    setAiProvider(provider);
+    setAvailableModels(PROVIDER_CATALOG[provider].defaultModels);
+    setAiCheckMessage(null);
+  };
 
-  const vuPercent = Math.min(100, Math.round(vadRms * 450));
+  const handleQuickSwitchProvider = (provider: AiProviderId) => {
+    handleSelectProvider(provider);
+    const preset = PROVIDER_CATALOG[provider];
+    if (preset.requiresApiKey && !providerKeysMap[provider]?.trim()) {
+      setAiCheckMessage(`Enter API key to activate ${preset.label}.`);
+      setActiveTab("models");
+    } else {
+      showToast(`Switched AI Engine to ${preset.label}`);
+    }
+  };
+
+  const handleFetchProviderModels = async () => {
+    setFetchingModels(true);
+    setAiCheckMessage(null);
+    try {
+      const res = await fetch("/api/ai/models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: aiProvider,
+          apiKey: providerKeysMap[aiProvider] || undefined,
+          baseUrl:
+            providerBaseUrlsMap[aiProvider] ||
+            PROVIDER_CATALOG[aiProvider].defaultBaseUrl,
+        }),
+      });
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => "");
+        setAiCheckMessage(
+          `Backend HTTP ${res.status}${errBody ? `: ${errBody.slice(0, 140)}` : ""}`
+        );
+        return;
+      }
+      const data = (await res.json()) as {
+        models: string[];
+        live: boolean;
+        error?: string;
+      };
+      setAvailableModels(data.models);
+      if (data.models.length > 0 && !data.models.includes(activeAiModel)) {
+        setProviderModelsMap((p) => ({ ...p, [aiProvider]: data.models[0]! }));
+      }
+      setAiCheckMessage(
+        data.live
+          ? `Connected · Found ${data.models.length} models from ${PROVIDER_CATALOG[aiProvider].label}`
+          : data.error ?? "Loaded preset models"
+      );
+    } catch (err) {
+      setAiCheckMessage(
+        err instanceof Error ? err.message : "Failed to query provider models"
+      );
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
+  const handleSaveAiConfig = async () => {
+    const res = await fetch("/api/ai/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(activeAiConfig),
+    });
+    if (res.ok) {
+      clientRef.current?.sendSessionConfig(sessionConfig);
+      const msg = `Activated ${PROVIDER_CATALOG[aiProvider].label} (${activeAiModel})`;
+      setAiCheckMessage(msg);
+      showToast(msg);
+    }
+  };
+
+  const handleFilesSelected = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setIngesting(true);
+    setBannerError(null);
+    try {
+      for (const file of Array.from(files)) {
+        const bufferBase64 = await fileToBase64(file);
+        const res = await fetch("/api/knowledge/ingest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sourceName: file.name,
+            bufferBase64,
+          }),
+        });
+        if (!res.ok) {
+          throw new Error(`Failed ingesting ${file.name} (${res.status})`);
+        }
+      }
+      await loadKnowledgeAndMemories();
+      showToast(`Ingested ${files.length} file(s) into OpenViking RAG.`);
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIngesting(false);
+    }
+  };
+
+  const handleIngestPastedText = async (title: string, content: string): Promise<boolean> => {
+    setIngesting(true);
+    try {
+      const res = await fetch("/api/knowledge/ingest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sourceName: title,
+          textContent: content,
+        }),
+      });
+      if (res.ok) {
+        await loadKnowledgeAndMemories();
+        showToast(`Indexed "${title}" into OpenViking RAG.`);
+        return true;
+      }
+      return false;
+    } finally {
+      setIngesting(false);
+    }
+  };
+
+  const handleDeleteKnowledge = async (sourceId: string) => {
+    await fetch(`/api/knowledge/${sourceId}`, { method: "DELETE" });
+    await loadKnowledgeAndMemories();
+  };
+
+  const handleSaveMemory = async (
+    title: string,
+    content: string,
+    tagsCsv: string
+  ): Promise<boolean> => {
+    const res = await fetch("/api/memories", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sessionId,
+        title,
+        content,
+        tags: tagsCsv
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean),
+      }),
+    });
+    if (res.ok) {
+      await loadKnowledgeAndMemories();
+      showToast("Saved persistent user memory.");
+      return true;
+    }
+    return false;
+  };
+
+  const handleDeleteMemory = async (memoryId: string) => {
+    await fetch(`/api/memories/${memoryId}`, { method: "DELETE" });
+    await loadKnowledgeAndMemories();
+  };
+
+  const handleCreateGlossary = async (entry: {
+    id: string;
+    domain: DomainMode;
+    dialect: DialectHint;
+    sinhala_term: string;
+    tamil_standard: string;
+    tamil_dialect: string;
+    english_alias: string;
+    context_note: string;
+  }): Promise<boolean> => {
+    const res = await fetch("/api/glossaries", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(entry),
+    });
+    if (res.ok) {
+      await loadGlossaries();
+      showToast("Added glossary term.");
+      return true;
+    }
+    return false;
+  };
+
+  const handleExportTranscript = () => {
+    const blob = new Blob([JSON.stringify({ sessionId, turns }, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `session-${sessionId.slice(0, 8)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleTestVoice = (lang: LangCode, gender: VoiceGender) => {
+    setTargetLang(lang);
+    setVoiceGender(gender);
+    setTtsEnabled(true);
+    const samplePhrase =
+      lang === "sin_Sinh"
+        ? "ආයුබෝවන්, හඬ පරීක්ෂාව සාර්ථකයි"
+        : lang === "tam_Taml"
+          ? "வணக்கம், குரல் சோதனை வெற்றிகரமாக உள்ளது"
+          : "Hello, testing trilingual neural voice synthesis.";
+    if (connected) {
+      clientRef.current?.speakText(samplePhrase, lang, gender);
+      showToast(`Testing ${gender} voice for ${lang}…`);
+    } else {
+      setBannerError("WebSocket disconnected; cannot test voice right now.");
+    }
+  };
 
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-title">
-            <Languages size={20} color="#2dd4bf" />
-            <span>Sinhala ↔ Tamil Voice RAG Translator</span>
-            <span className={`pill ${connected ? "ok" : "err"}`}>
-              {connected ? "WS Live" : "Disconnected"}
-            </span>
-            {ttsPlaying && <span className="pill warn">TTS Playing</span>}
-          </div>
-          <div className="brand-sub mono">
-            Local-First Open-Source · MCP + OpenViking LanceDB · Session{" "}
-            {sessionId.slice(0, 8)}…
-          </div>
+    <div className="m3-layout">
+      {/* Desktop Material Navigation Rail */}
+      <aside className="m3-rail" aria-label="Workspace navigation">
+        <div className="m3-rail-top">
+          <BrandIcon size={38} />
+          <nav className="m3-rail-destinations">
+            <button
+              type="button"
+              className={`m3-rail-item ${activeTab === "studio" ? "active" : ""}`}
+              onClick={() => setActiveTab("studio")}
+            >
+              <span className="m3-rail-pill">
+                <Mic size={19} />
+              </span>
+              <span>Studio</span>
+            </button>
+
+            <button
+              type="button"
+              className={`m3-rail-item ${activeTab === "models" ? "active" : ""}`}
+              onClick={() => setActiveTab("models")}
+            >
+              <span className="m3-rail-pill">
+                <Sparkles size={19} />
+              </span>
+              <span>Models</span>
+            </button>
+
+            <button
+              type="button"
+              className={`m3-rail-item ${activeTab === "memory" ? "active" : ""}`}
+              onClick={() => setActiveTab("memory")}
+            >
+              <span className="m3-rail-pill">
+                <Database size={19} />
+              </span>
+              <span>Memory</span>
+            </button>
+          </nav>
         </div>
 
-        <div className="tabs">
+        <div className="m3-rail-bottom">
+          <span
+            className={`m3-ws-indicator ${connected ? "ok" : "err"}`}
+            title={connected ? "WebSocket Live" : "WebSocket Disconnected"}
+          >
+            <span className="ws-dot" />
+            WS
+          </span>
           <button
             type="button"
-            className={`tab-btn ${activeTab === "interpreter" ? "active" : ""}`}
-            onClick={() => setActiveTab("interpreter")}
+            className="m3-btn m3-icon-btn"
+            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            title={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+            aria-label="Toggle color theme"
           >
-            <Activity size={15} /> Live Interpreter
+            {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
           </button>
+        </div>
+      </aside>
+
+      {/* Mobile Compact Header */}
+      <header className="m3-mobile-bar">
+        <div className="m3-mobile-brand">
+          <BrandIcon size={32} />
+          <div style={{ minWidth: 0 }}>
+            <div className="m3-mobile-title">Voice RAG AI</div>
+            <div className="m3-mobile-sub">
+              {PROVIDER_CATALOG[aiProvider].isLocal ? "Local" : "Cloud"} · {activeAiModel}
+            </div>
+          </div>
+        </div>
+        <div className="chips-row">
+          <span className={`m3-ws-indicator ${connected ? "ok" : "err"}`}>
+            <span className="ws-dot" />
+            {connected ? "Live" : "Off"}
+          </span>
           <button
             type="button"
-            className={`tab-btn ${activeTab === "glossaries" ? "active" : ""}`}
-            onClick={() => setActiveTab("glossaries")}
+            className="m3-btn m3-icon-btn"
+            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            aria-label="Toggle color theme"
           >
-            <BookOpen size={15} /> OpenViking Glossaries
+            {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
           </button>
         </div>
       </header>
 
-      {bannerError && (
-        <div className="error-banner">
-          <span>
-            <ShieldAlert size={15} style={{ verticalAlign: "middle", marginRight: 6 }} />
-            {bannerError}
-          </span>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => setBannerError(null)}
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {activeTab === "interpreter" ? (
-        <>
-          <section className="controls-bar">
-            <div className="field">
-              <label>Domain Context</label>
-              <select
-                value={domain}
-                onChange={(e) => setDomain(e.target.value as DomainMode)}
-              >
-                <option value="medical">Medical (Hospital / OPD)</option>
-                <option value="legal">Legal (Magistrate / Police)</option>
-                <option value="civic">Civic (Divisional Secretariat / GN)</option>
-                <option value="general">General Conversation</option>
-              </select>
-            </div>
-
-            <div className="field">
-              <label>Sri Lankan Dialect Hint</label>
-              <select
-                value={dialect}
-                onChange={(e) => setDialect(e.target.value as DialectHint)}
-              >
-                <option value="jaffna_ta">Jaffna Tamil (யாழ்ப்பாணம்)</option>
-                <option value="upcountry">Up-Country (மலையகம்)</option>
-                <option value="standard">Standard Written/Spoken</option>
-              </select>
-            </div>
-
-            <div className="field">
-              <label>Channel Routing</label>
-              <select
-                value={channelMode}
-                onChange={(e) => setChannelMode(e.target.value as ChannelMode)}
-              >
-                <option value="dual">Dual-Channel (Explicit Role · 0ms)</option>
-                <option value="auto">Auto-Detect Single Mic</option>
-              </select>
-            </div>
-
-            <div className="toggles-row">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setTtsEnabled((v) => !v)}
-                title="Toggle synthesized TTS audio output"
-              >
-                {ttsEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
-                {ttsEnabled ? "TTS On" : "TTS Muted"}
-              </button>
-
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setHalfDuplexGuard((v) => !v)}
-                title="Mute microphone capture while TTS audio plays"
-              >
-                {halfDuplexGuard ? "Echo Guard: On" : "Full-Duplex"}
-              </button>
-
-              <button
-                type="button"
-                className="btn danger"
-                onClick={handlePurgeSession}
-                title="Purge viking://sessions/{id}/turns privacy record"
-              >
-                <Trash2 size={15} /> Purge Session
-              </button>
-            </div>
-          </section>
-
-          <section className="speakers-grid">
-            {/* SINHALA SPEAKER PANEL */}
-            <div
-              className={`speaker-card si-card ${
-                micActive && speakerRole === "sin_Sinh" ? "listening" : ""
-              }`}
-            >
-              <div className="speaker-header">
-                <div className="lang-tag">
-                  <span className="lang-dot si" />
-                  <span>Sinhala Speaker (සිංහල · sin_Sinh)</span>
-                </div>
-                <button
-                  type="button"
-                  className={`btn ${
-                    micActive && speakerRole === "sin_Sinh" ? "si-active" : ""
-                  }`}
-                  onClick={() => void toggleSpeakerMic("sin_Sinh")}
-                  disabled={!connected}
-                >
-                  {micActive && speakerRole === "sin_Sinh" ? (
-                    <>
-                      <Mic size={15} /> Listening… (Click to Stop)
-                    </>
-                  ) : (
-                    <>
-                      <MicOff size={15} /> Speak Sinhala
-                    </>
-                  )}
-                </button>
-              </div>
-
-              <div className="vu-track">
-                <div
-                  className="vu-fill si"
-                  style={{
-                    width:
-                      micActive && speakerRole === "sin_Sinh"
-                        ? `${vadSpeaking ? Math.max(25, vuPercent) : vuPercent}%`
-                        : "0%",
-                  }}
-                />
-              </div>
-
-              <form
-                className="text-input-row"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  handleTextSend("sin_Sinh", siInput);
-                }}
-              >
-                <input
-                  value={siInput}
-                  onChange={(e) => setSiInput(e.target.value)}
-                  placeholder="Type Sinhala utterance to translate & synthesize…"
-                />
-                <button type="submit" className="btn" disabled={!connected}>
-                  <Send size={14} /> Translate
-                </button>
-              </form>
-
-              <div className="presets-row">
-                {SI_PRESETS.map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    className="preset-chip"
-                    onClick={() => handleTextSend("sin_Sinh", p)}
-                    disabled={!connected}
-                  >
-                    {p}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* TAMIL SPEAKER PANEL */}
-            <div
-              className={`speaker-card ta-card ${
-                micActive && speakerRole === "tam_Taml" ? "listening" : ""
-              }`}
-            >
-              <div className="speaker-header">
-                <div className="lang-tag">
-                  <span className="lang-dot ta" />
-                  <span>Tamil Speaker (தமிழ் · tam_Taml)</span>
-                </div>
-                <button
-                  type="button"
-                  className={`btn ${
-                    micActive && speakerRole === "tam_Taml" ? "ta-active" : ""
-                  }`}
-                  onClick={() => void toggleSpeakerMic("tam_Taml")}
-                  disabled={!connected}
-                >
-                  {micActive && speakerRole === "tam_Taml" ? (
-                    <>
-                      <Mic size={15} /> Listening… (Click to Stop)
-                    </>
-                  ) : (
-                    <>
-                      <MicOff size={15} /> Speak Tamil
-                    </>
-                  )}
-                </button>
-              </div>
-
-              <div className="vu-track">
-                <div
-                  className="vu-fill ta"
-                  style={{
-                    width:
-                      micActive && speakerRole === "tam_Taml"
-                        ? `${vadSpeaking ? Math.max(25, vuPercent) : vuPercent}%`
-                        : "0%",
-                  }}
-                />
-              </div>
-
-              <form
-                className="text-input-row"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  handleTextSend("tam_Taml", taInput);
-                }}
-              >
-                <input
-                  value={taInput}
-                  onChange={(e) => setTaInput(e.target.value)}
-                  placeholder="Type Tamil utterance to translate & synthesize…"
-                />
-                <button type="submit" className="btn" disabled={!connected}>
-                  <Send size={14} /> Translate
-                </button>
-              </form>
-
-              <div className="presets-row">
-                {TA_PRESETS.map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    className="preset-chip"
-                    onClick={() => handleTextSend("tam_Taml", p)}
-                    disabled={!connected}
-                  >
-                    {p}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </section>
-
-          <section className="main-columns">
-            <div className="panel">
-              <div className="panel-title">
-                <span>Live Bidirectional Transcript & RAG Context</span>
-                <span className="mono" style={{ fontSize: "0.76rem", color: "var(--muted)" }}>
-                  {turns.length} turns in session
-                </span>
-              </div>
-
-              <div className="turns-list">
-                {turns.length === 0 ? (
-                  <div style={{ color: "var(--muted)", fontSize: "0.88rem", padding: "24px 6px" }}>
-                    Speak into either channel or click a Sri Lankan Medical/Legal/Civic phrase
-                    above to test live MCP glossary injection, NLLB-200 baseline translation,
-                    Qwen 2.5 refinement, and `sherpa-onnx` streaming TTS.
-                  </div>
-                ) : (
-                  turns.map((t) => (
-                    <article key={t.turnId} className="turn-card">
-                      <div className="turn-meta">
-                        <span>
-                          <strong>
-                            {t.srcLang === "sin_Sinh" ? "සිංහල → தமிழ்" : "தமிழ் → සිංහල"}
-                          </strong>{" "}
-                          · ASR conf {(t.confidence * 100).toFixed(0)}%
-                        </span>
-                        <span className="mono">
-                          {t.metrics ? (
-                            <span
-                              className={`pill ${
-                                t.metrics.ttfaMs <= 2500 ? "ok" : "warn"
-                              }`}
-                            >
-                              TTFA {t.metrics.ttfaMs}ms
-                              {t.metrics.fallbackMode !== "none"
-                                ? ` (${t.metrics.fallbackMode})`
-                                : ""}
-                            </span>
-                          ) : (
-                            "Streaming…"
-                          )}
-                        </span>
-                      </div>
-
-                      <div className="turn-source">{t.sourceText}</div>
-                      <div className="turn-target">
-                        {t.targetText || "Refining translation…"}
-                      </div>
-
-                      {t.baselineDraft && t.baselineDraft !== t.targetText && (
-                        <div className="turn-baseline">
-                          NLLB-200 baseline: {t.baselineDraft}
-                        </div>
-                      )}
-
-                      {t.appliedGlossaries.length > 0 && (
-                        <div className="glossary-chips">
-                          {t.appliedGlossaries.map((g) => (
-                            <span
-                              key={g.id}
-                              className="glossary-chip"
-                              title={`${g.uri} (${g.match_type})`}
-                            >
-                              {g.source_term} ⇒ {g.target_term}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </article>
-                  ))
-                )}
-              </div>
-            </div>
-
-            <aside className="panel">
-              <div className="panel-title">
-                <span>Local Runtime Health & Latency Budget</span>
-              </div>
-
-              <div className="health-grid">
-                <div className="health-item">
-                  <span>Silero VAD</span>
-                  <span className={`pill ${health?.vad ? "ok" : "warn"}`}>
-                    {health?.vad ? "ONNX" : "RMS Gate"}
-                  </span>
-                </div>
-                <div className="health-item">
-                  <span>MCP OpenViking</span>
-                  <span className={`pill ${health?.mcp ? "ok" : "err"}`}>
-                    {health?.mcp ? "Connected" : "Offline"}
-                  </span>
-                </div>
-                <div className="health-item">
-                  <span>NLLB-200 (600M)</span>
-                  <span className={`pill ${health?.nllb ? "ok" : "warn"}`}>
-                    {health?.nllb ? "ONNX Ready" : "Loading/Off"}
-                  </span>
-                </div>
-                <div className="health-item">
-                  <span>LLM Refiner</span>
-                  <span
-                    className={`pill ${
-                      health?.llm === "ollama" || health?.llm === "llama_cpp"
-                        ? "ok"
-                        : "warn"
-                    }`}
-                  >
-                    {health?.llm ?? "Checking"}
-                  </span>
-                </div>
-                <div className="health-item">
-                  <span>Whisper SI (:8081)</span>
-                  <span
-                    className={`pill ${
-                      health?.whisperSi === "ready" ? "ok" : "warn"
-                    }`}
-                  >
-                    {health?.whisperSi ?? "Checking"}
-                  </span>
-                </div>
-                <div className="health-item">
-                  <span>Whisper TA (:8082)</span>
-                  <span
-                    className={`pill ${
-                      health?.whisperTa === "ready" ? "ok" : "warn"
-                    }`}
-                  >
-                    {health?.whisperTa ?? "Checking"}
-                  </span>
-                </div>
-                <div className="health-item">
-                  <span>TTS Sinhala</span>
-                  <span className={`pill ${health?.ttsSi ? "ok" : "warn"}`}>
-                    {health?.ttsSi ? "Piper ONNX" : "Not Loaded"}
-                  </span>
-                </div>
-                <div className="health-item">
-                  <span>TTS Tamil</span>
-                  <span className={`pill ${health?.ttsTa ? "ok" : "warn"}`}>
-                    {health?.ttsTa ? "MMS ONNX" : "Not Loaded"}
-                  </span>
-                </div>
-              </div>
-
-              <div className="panel-title" style={{ marginTop: 6 }}>
-                <span>Latest Turn Latency Breakdown</span>
-                <span className="mono" style={{ fontSize: "0.75rem", color: "var(--muted)" }}>
-                  Target &lt; 2500ms
-                </span>
-              </div>
-
-              <div className="latency-table">
-                <div className="latency-cell">
-                  <span>VAD Endpoint</span>
-                  <span>{lastMetrics?.vadEndpointMs ?? 0}ms</span>
-                </div>
-                <div className="latency-cell">
-                  <span>Whisper ASR</span>
-                  <span>{lastMetrics?.asrMs ?? 0}ms</span>
-                </div>
-                <div className="latency-cell">
-                  <span>MCP OpenViking</span>
-                  <span>{lastMetrics?.mcpMs ?? 0}ms</span>
-                </div>
-                <div className="latency-cell">
-                  <span>NLLB-200 Draft</span>
-                  <span>{lastMetrics?.nllbMs ?? 0}ms</span>
-                </div>
-                <div className="latency-cell">
-                  <span>LLM 1st Token</span>
-                  <span>{lastMetrics?.llmFirstTokenMs ?? 0}ms</span>
-                </div>
-                <div className="latency-cell">
-                  <span>TTS 1st Chunk</span>
-                  <span>{lastMetrics?.ttsFirstChunkMs ?? 0}ms</span>
-                </div>
-              </div>
-            </aside>
-          </section>
-        </>
-      ) : (
-        <section className="panel">
-          <div className="panel-title">
+      {/* Main Fluid Material Workspace */}
+      <main className="m3-main">
+        {bannerError && (
+          <div className="error-banner">
             <span>
-              <Database size={16} style={{ verticalAlign: "middle", marginRight: 8 }} />
-              OpenViking Glossary Store (`viking://resources/glossaries/...`)
+              <ShieldAlert size={16} style={{ verticalAlign: "middle", marginRight: 6 }} />
+              {bannerError}
             </span>
-            <input
-              value={glossarySearch}
-              onChange={(e) => setGlossarySearch(e.target.value)}
-              placeholder="Search Sinhala, Tamil, dialect, or English alias…"
-              style={{
-                background: "var(--surface-elevated)",
-                border: "1px solid var(--border)",
-                borderRadius: 8,
-                padding: "6px 10px",
-                minWidth: 280,
-              }}
-            />
-          </div>
-
-          <form
-            className="controls-bar"
-            style={{ padding: 12 }}
-            onSubmit={handleCreateGlossary}
-          >
-            <div className="field">
-              <label>Domain</label>
-              <select
-                value={newGlossary.domain}
-                onChange={(e) =>
-                  setNewGlossary((p) => ({
-                    ...p,
-                    domain: e.target.value as DomainMode,
-                  }))
-                }
-              >
-                <option value="medical">medical</option>
-                <option value="legal">legal</option>
-                <option value="civic">civic</option>
-                <option value="general">general</option>
-              </select>
-            </div>
-            <div className="field">
-              <label>Dialect</label>
-              <select
-                value={newGlossary.dialect}
-                onChange={(e) =>
-                  setNewGlossary((p) => ({
-                    ...p,
-                    dialect: e.target.value as DialectHint,
-                  }))
-                }
-              >
-                <option value="standard">standard</option>
-                <option value="jaffna_ta">jaffna_ta</option>
-                <option value="upcountry">upcountry</option>
-              </select>
-            </div>
-            <div className="field">
-              <label>Sinhala Term</label>
-              <input
-                required
-                value={newGlossary.sinhala_term}
-                onChange={(e) =>
-                  setNewGlossary((p) => ({ ...p, sinhala_term: e.target.value }))
-                }
-                placeholder="e.g. රුධිර පරීක්ෂාව"
-              />
-            </div>
-            <div className="field">
-              <label>Tamil Standard</label>
-              <input
-                required
-                value={newGlossary.tamil_standard}
-                onChange={(e) =>
-                  setNewGlossary((p) => ({ ...p, tamil_standard: e.target.value }))
-                }
-                placeholder="e.g. இரத்தப் பரிசோதனை"
-              />
-            </div>
-            <div className="field">
-              <label>Tamil Dialect Variant</label>
-              <input
-                value={newGlossary.tamil_dialect}
-                onChange={(e) =>
-                  setNewGlossary((p) => ({ ...p, tamil_dialect: e.target.value }))
-                }
-                placeholder="Optional regional phrasing"
-              />
-            </div>
-            <div className="field">
-              <label>English Alias</label>
-              <input
-                value={newGlossary.english_alias}
-                onChange={(e) =>
-                  setNewGlossary((p) => ({ ...p, english_alias: e.target.value }))
-                }
-                placeholder="e.g. blood test"
-              />
-            </div>
-            <button type="submit" className="btn si-active">
-              <Plus size={15} /> Add to LanceDB
+            <button type="button" className="m3-btn" onClick={() => setBannerError(null)}>
+              Dismiss
             </button>
-          </form>
-
-          <div style={{ overflowX: "auto" }}>
-            <table className="glossary-table">
-              <thead>
-                <tr>
-                  <th>Domain / Dialect</th>
-                  <th>Sinhala (`sin_Sinh`)</th>
-                  <th>Tamil Standard (`tam_Taml`)</th>
-                  <th>Dialect Variant</th>
-                  <th>English Alias & Note</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredGlossaries.map((g) => (
-                  <tr key={g.id}>
-                    <td className="mono">
-                      <div>{g.domain}</div>
-                      <div style={{ color: "var(--muted)", fontSize: "0.75rem" }}>
-                        {g.dialect}
-                      </div>
-                    </td>
-                    <td>{g.sinhala_term}</td>
-                    <td>{g.tamil_standard}</td>
-                    <td>{g.tamil_dialect || "—"}</td>
-                    <td>
-                      <div>{g.english_alias}</div>
-                      <div style={{ color: "var(--muted)", fontSize: "0.75rem" }}>
-                        {g.context_note}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
           </div>
-        </section>
-      )}
+        )}
+
+        {statusToast && (
+          <div className="m3-badge ok" style={{ padding: "8px 14px", fontSize: "0.84rem" }}>
+            {statusToast}
+          </div>
+        )}
+
+        {activeTab === "studio" && (
+          <StudioView
+            connected={connected}
+            theme={theme}
+            speakerRole={speakerRole}
+            targetLang={targetLang}
+            onChangeSpeakerRole={(next) => {
+              setSpeakerRole(next);
+              if (next === targetLang) {
+                setTargetLang(next === "sin_Sinh" ? "tam_Taml" : "sin_Sinh");
+              }
+            }}
+            onChangeTargetLang={(next) => {
+              setTargetLang(next);
+              if (next === speakerRole) {
+                setSpeakerRole(next === "sin_Sinh" ? "tam_Taml" : "sin_Sinh");
+              }
+            }}
+            onSwapLanguages={handleSwapLanguages}
+            aiProvider={aiProvider}
+            activeAiModel={activeAiModel}
+            onQuickSwitchProvider={handleQuickSwitchProvider}
+            onOpenModels={() => setActiveTab("models")}
+            voiceGender={voiceGender}
+            onChangeVoiceGender={setVoiceGender}
+            domain={domain}
+            onChangeDomain={setDomain}
+            dialect={dialect}
+            onChangeDialect={setDialect}
+            channelMode={channelMode}
+            onChangeChannelMode={setChannelMode}
+            ttsEnabled={ttsEnabled}
+            onToggleTts={() => setTtsEnabled((v) => !v)}
+            halfDuplexGuard={halfDuplexGuard}
+            onToggleHalfDuplex={() => setHalfDuplexGuard((v) => !v)}
+            onPurgeSession={() => {
+              clientRef.current?.clearSession();
+              setSessionId(createUuid());
+            }}
+            micActive={micActive}
+            vadSpeaking={vadSpeaking}
+            vadRms={vadRms}
+            ttsPlaying={ttsPlaying}
+            getAnalysers={getAnalysers}
+            onToggleSpeakerMic={toggleSpeakerMic}
+            onSendTextTurn={handleTextSend}
+            onSpeakText={handleSpeakText}
+            turns={turns}
+            onPinTurnMemory={handlePinTurnMemory}
+            onExportTranscript={handleExportTranscript}
+            health={health}
+            lastMetrics={lastMetrics}
+          />
+        )}
+
+        {activeTab === "models" && (
+          <ModelsView
+            aiProvider={aiProvider}
+            activeAiModel={activeAiModel}
+            availableModels={availableModels}
+            providerKeysMap={providerKeysMap}
+            providerBaseUrlsMap={providerBaseUrlsMap}
+            fetchingModels={fetchingModels}
+            aiCheckMessage={aiCheckMessage}
+            onSelectProvider={handleSelectProvider}
+            onChangeModel={(prov, model) =>
+              setProviderModelsMap((prev) => ({ ...prev, [prov]: model }))
+            }
+            onChangeKey={(prov, key) =>
+              setProviderKeysMap((prev) => ({ ...prev, [prov]: key }))
+            }
+            onChangeBaseUrl={(prov, url) =>
+              setProviderBaseUrlsMap((prev) => ({ ...prev, [prov]: url }))
+            }
+            onFetchModels={handleFetchProviderModels}
+            onSaveAiConfig={handleSaveAiConfig}
+            targetLang={targetLang}
+            voiceGender={voiceGender}
+            ttsEnabled={ttsEnabled}
+            halfDuplexGuard={halfDuplexGuard}
+            onSelectVoice={(lang, gender) => {
+              setTargetLang(lang);
+              if (speakerRole === lang) {
+                setSpeakerRole(lang === "sin_Sinh" ? "eng_Latn" : "sin_Sinh");
+              }
+              setVoiceGender(gender);
+              showToast(`Active voice set to ${lang} (${gender})`);
+            }}
+            onTestVoice={handleTestVoice}
+            onToggleTts={() => setTtsEnabled((v) => !v)}
+            onToggleHalfDuplex={() => setHalfDuplexGuard((v) => !v)}
+            health={health}
+            onReturnToStudio={() => setActiveTab("studio")}
+          />
+        )}
+
+        {activeTab === "memory" && (
+          <MemoryView
+            knowledgeDocs={knowledgeDocs}
+            memories={memories}
+            glossaries={glossaries}
+            turnCount={turns.length}
+            ingesting={ingesting}
+            onFilesSelected={handleFilesSelected}
+            onIngestPastedText={handleIngestPastedText}
+            onDeleteKnowledge={handleDeleteKnowledge}
+            onSaveMemory={handleSaveMemory}
+            onDeleteMemory={handleDeleteMemory}
+            onCreateGlossary={handleCreateGlossary}
+            onReturnToStudio={() => setActiveTab("studio")}
+          />
+        )}
+      </main>
+
+      {/* Mobile Material Bottom Navigation Bar */}
+      <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
+        <button
+          type="button"
+          className={`mobile-nav-item ${activeTab === "studio" ? "active" : ""}`}
+          onClick={() => setActiveTab("studio")}
+        >
+          <Mic size={18} />
+          <span>Voice</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-item ${activeTab === "models" ? "active" : ""}`}
+          onClick={() => setActiveTab("models")}
+        >
+          <Sparkles size={18} />
+          <span>AI APIs</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-item ${activeTab === "memory" ? "active" : ""}`}
+          onClick={() => setActiveTab("memory")}
+        >
+          <Database size={18} />
+          <span>Memory</span>
+        </button>
+      </nav>
     </div>
   );
 }

@@ -1,7 +1,8 @@
 import { pipeline } from "@huggingface/transformers";
 import {
-  detectIndicScript,
+  detectScript,
   encodeWav16kMono,
+  resolveDefaultTargetLang,
   type ChannelMode,
   type LangCode,
 } from "@voice-rag/shared";
@@ -29,12 +30,17 @@ interface WhisperCppVerboseResponse {
 export class AsrEngine {
   private whisperSiStatus: "ready" | "onnx_fallback" | "offline" = "offline";
   private whisperTaStatus: "ready" | "onnx_fallback" | "offline" = "offline";
-  private onnxFallbackPipe: ((audio: Float32Array, opts?: Record<string, unknown>) => Promise<{ text: string }>) | null = null;
+  private whisperEnStatus: "ready" | "shared_multilingual" | "onnx_fallback" | "offline" =
+    "offline";
+  private onnxFallbackPipe:
+    | ((audio: Float32Array, opts?: Record<string, unknown>) => Promise<{ text: string }>)
+    | null = null;
   private onnxInitAttempted = false;
 
   constructor(
     private readonly whisperSiUrl: string,
     private readonly whisperTaUrl: string,
+    private readonly whisperEnUrl: string | undefined,
     private readonly timeoutMs: number,
     private readonly enableOnnxFallback: boolean
   ) {}
@@ -42,10 +48,12 @@ export class AsrEngine {
   async refreshHealth(): Promise<{
     whisperSi: "ready" | "onnx_fallback" | "offline";
     whisperTa: "ready" | "onnx_fallback" | "offline";
+    whisperEn: "ready" | "shared_multilingual" | "onnx_fallback" | "offline";
   }> {
-    const [siOk, taOk] = await Promise.all([
+    const [siOk, taOk, enDedicatedOk] = await Promise.all([
       this.checkWhisperServer(this.whisperSiUrl),
       this.checkWhisperServer(this.whisperTaUrl),
+      this.whisperEnUrl ? this.checkWhisperServer(this.whisperEnUrl) : Promise.resolve(false),
     ]);
     this.whisperSiStatus = siOk
       ? "ready"
@@ -57,11 +65,18 @@ export class AsrEngine {
       : this.enableOnnxFallback
         ? "onnx_fallback"
         : "offline";
-    return { whisperSi: this.whisperSiStatus, whisperTa: this.whisperTaStatus };
-  }
-
-  getStatus() {
-    return { whisperSi: this.whisperSiStatus, whisperTa: this.whisperTaStatus };
+    this.whisperEnStatus = enDedicatedOk
+      ? "ready"
+      : siOk || taOk
+        ? "shared_multilingual"
+        : this.enableOnnxFallback
+          ? "onnx_fallback"
+          : "offline";
+    return {
+      whisperSi: this.whisperSiStatus,
+      whisperTa: this.whisperTaStatus,
+      whisperEn: this.whisperEnStatus,
+    };
   }
 
   private async checkWhisperServer(baseUrl: string): Promise<boolean> {
@@ -84,28 +99,36 @@ export class AsrEngine {
     }
   }
 
+  private getUrlAndLangTag(role: LangCode): { url: string; langTag: "si" | "ta" | "en" } {
+    if (role === "sin_Sinh") return { url: this.whisperSiUrl, langTag: "si" };
+    if (role === "tam_Taml") return { url: this.whisperTaUrl, langTag: "ta" };
+    return {
+      url: this.whisperEnUrl ?? this.whisperSiUrl,
+      langTag: "en",
+    };
+  }
+
   async transcribeUtterance(
     samples: Float32Array,
     configuredRole: LangCode,
+    targetLang: LangCode | undefined,
     channelMode: ChannelMode
   ): Promise<AsrTranscription | null> {
     const start = performance.now();
     const wavBytes = encodeWav16kMono(samples, 16000);
 
     if (channelMode === "dual") {
-      const targetUrl =
-        configuredRole === "sin_Sinh" ? this.whisperSiUrl : this.whisperTaUrl;
-      const langTag = configuredRole === "sin_Sinh" ? "si" : "ta";
-
-      const result = await this.callWhisperCpp(targetUrl, wavBytes, langTag);
+      const { url, langTag } = this.getUrlAndLangTag(configuredRole);
+      const result = await this.callWhisperCpp(url, wavBytes, langTag);
       if (result && result.text.trim()) {
-        if (configuredRole === "sin_Sinh") this.whisperSiStatus = "ready";
-        else this.whisperTaStatus = "ready";
-
+        const tgt =
+          targetLang && targetLang !== configuredRole
+            ? targetLang
+            : resolveDefaultTargetLang(configuredRole);
         return {
           text: result.text.trim(),
           srcLang: configuredRole,
-          tgtLang: configuredRole === "sin_Sinh" ? "tam_Taml" : "sin_Sinh",
+          tgtLang: tgt,
           confidence: result.confidence,
           asrMs: Math.round(performance.now() - start),
           provider: "whisper_cpp",
@@ -113,49 +136,47 @@ export class AsrEngine {
       }
 
       if (this.enableOnnxFallback) {
-        const fallback = await this.transcribeViaOnnx(samples, configuredRole);
+        const fallback = await this.transcribeViaOnnx(samples, configuredRole, targetLang);
         if (fallback && fallback.text.trim()) {
-          return {
-            ...fallback,
-            asrMs: Math.round(performance.now() - start),
-          };
+          return { ...fallback, asrMs: Math.round(performance.now() - start) };
         }
       }
       return null;
     }
 
-    // Auto-detect single-mic mode: query both whisper.cpp workers concurrently
-    // and select by script match + token confidence.
-    const [siRes, taRes] = await Promise.all([
+    // Auto-detect mode across Sinhala, Tamil, and English
+    const enUrl = this.whisperEnUrl ?? this.whisperSiUrl;
+    const [siRes, taRes, enRes] = await Promise.all([
       this.callWhisperCpp(this.whisperSiUrl, wavBytes, "si"),
       this.callWhisperCpp(this.whisperTaUrl, wavBytes, "ta"),
+      this.callWhisperCpp(enUrl, wavBytes, "en"),
     ]);
 
     const candidates: AsrTranscription[] = [];
-    if (siRes && siRes.text.trim()) {
-      const script = detectIndicScript(siRes.text);
-      const bonus = script === "sin_Sinh" ? 0.25 : 0;
+    const pushCandidate = (
+      res: { text: string; confidence: number } | null,
+      lang: LangCode
+    ) => {
+      if (!res || !res.text.trim()) return;
+      const script = detectScript(res.text);
+      const bonus = script === lang ? 0.25 : 0;
+      const tgt =
+        targetLang && targetLang !== lang
+          ? targetLang
+          : resolveDefaultTargetLang(lang);
       candidates.push({
-        text: siRes.text.trim(),
-        srcLang: "sin_Sinh",
-        tgtLang: "tam_Taml",
-        confidence: Math.min(1, siRes.confidence + bonus),
+        text: res.text.trim(),
+        srcLang: lang,
+        tgtLang: tgt,
+        confidence: Math.min(1, res.confidence + bonus),
         asrMs: Math.round(performance.now() - start),
         provider: "whisper_cpp",
       });
-    }
-    if (taRes && taRes.text.trim()) {
-      const script = detectIndicScript(taRes.text);
-      const bonus = script === "tam_Taml" ? 0.25 : 0;
-      candidates.push({
-        text: taRes.text.trim(),
-        srcLang: "tam_Taml",
-        tgtLang: "sin_Sinh",
-        confidence: Math.min(1, taRes.confidence + bonus),
-        asrMs: Math.round(performance.now() - start),
-        provider: "whisper_cpp",
-      });
-    }
+    };
+
+    pushCandidate(siRes, "sin_Sinh");
+    pushCandidate(taRes, "tam_Taml");
+    pushCandidate(enRes, "eng_Latn");
 
     if (candidates.length > 0) {
       candidates.sort((a, b) => b.confidence - a.confidence);
@@ -163,12 +184,9 @@ export class AsrEngine {
     }
 
     if (this.enableOnnxFallback) {
-      const fallback = await this.transcribeViaOnnx(samples, configuredRole);
+      const fallback = await this.transcribeViaOnnx(samples, configuredRole, targetLang);
       if (fallback && fallback.text.trim()) {
-        return {
-          ...fallback,
-          asrMs: Math.round(performance.now() - start),
-        };
+        return { ...fallback, asrMs: Math.round(performance.now() - start) };
       }
     }
     return null;
@@ -177,7 +195,7 @@ export class AsrEngine {
   private async callWhisperCpp(
     baseUrl: string,
     wavBytes: Uint8Array,
-    language: "si" | "ta"
+    language: "si" | "ta" | "en"
   ): Promise<{ text: string; confidence: number } | null> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
@@ -223,7 +241,8 @@ export class AsrEngine {
 
   private async transcribeViaOnnx(
     samples: Float32Array,
-    role: LangCode
+    role: LangCode,
+    targetLang?: LangCode
   ): Promise<Omit<AsrTranscription, "asrMs"> | null> {
     if (!this.onnxFallbackPipe && !this.onnxInitAttempted) {
       this.onnxInitAttempted = true;
@@ -244,18 +263,23 @@ export class AsrEngine {
     if (!this.onnxFallbackPipe) return null;
 
     try {
-      const lang = role === "sin_Sinh" ? "sinhala" : "tamil";
+      const lang =
+        role === "sin_Sinh" ? "sinhala" : role === "tam_Taml" ? "tamil" : "english";
       const out = await this.onnxFallbackPipe(samples, {
         language: lang,
         task: "transcribe",
       });
       const text = (out?.text ?? "").trim();
       if (!text) return null;
-      const detected = detectIndicScript(text) ?? role;
+      const detected = detectScript(text) ?? role;
+      const tgt =
+        targetLang && targetLang !== detected
+          ? targetLang
+          : resolveDefaultTargetLang(detected);
       return {
         text,
         srcLang: detected,
-        tgtLang: detected === "sin_Sinh" ? "tam_Taml" : "sin_Sinh",
+        tgtLang: tgt,
         confidence: 0.72,
         provider: "onnx_fallback",
       };

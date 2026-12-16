@@ -1,7 +1,13 @@
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
-import { DialectHintSchema, DomainModeSchema } from "@voice-rag/shared";
+import {
+  AiProviderIdSchema,
+  AiRuntimeConfigSchema,
+  DialectHintSchema,
+  DomainModeSchema,
+  LangCodeSchema,
+} from "@voice-rag/shared";
 import { z } from "zod";
 import { loadOrchestratorConfig } from "./config.js";
 import { AsrEngine } from "./asr/asr-engine.js";
@@ -22,6 +28,39 @@ const UpsertGlossaryBodySchema = z.object({
   context_note: z.string().default(""),
 });
 
+const FetchModelsBodySchema = z.object({
+  provider: AiProviderIdSchema,
+  apiKey: z.string().optional(),
+  baseUrl: z.string().optional(),
+});
+
+const IngestKnowledgeBodySchema = z.object({
+  sourceName: z.string().min(1),
+  sourceType: z
+    .enum([
+      "text",
+      "markdown",
+      "csv",
+      "excel",
+      "pdf",
+      "docx",
+      "json",
+      "schema",
+      "sqlite",
+    ])
+    .optional(),
+  textContent: z.string().optional(),
+  bufferBase64: z.string().optional(),
+});
+
+const SaveMemoryBodySchema = z.object({
+  sessionId: z.string().min(1),
+  title: z.string().min(1),
+  content: z.string().min(1),
+  tags: z.array(z.string()).optional().default([]),
+  lang: LangCodeSchema.optional(),
+});
+
 async function main(): Promise<void> {
   const config = loadOrchestratorConfig();
 
@@ -35,38 +74,29 @@ async function main(): Promise<void> {
   const asr = new AsrEngine(
     config.whisperSiUrl,
     config.whisperTaUrl,
+    config.whisperEnUrl,
     config.asrTimeoutMs,
     config.asrFallbackOnnx
   );
-  const llm = new LlmRefinementEngine(
-    config.llmProvider,
-    config.ollamaHost,
-    config.ollamaModel,
-    config.llamaCppUrl,
-    config.llmFirstTokenTimeoutMs
-  );
-  const tts = new DualTtsEngine(
-    {
-      modelPath: config.ttsSiModel,
-      tokensPath: config.ttsSiTokens,
-      mode: config.ttsSiMode,
-      espeakVoice: "si",
-    },
-    {
-      modelPath: config.ttsTaModel,
-      tokensPath: config.ttsTaTokens,
-      mode: config.ttsTaMode,
-      espeakVoice: "ta",
-    },
-    config.ttsNumThreads
-  );
+  const llm = new LlmRefinementEngine({
+    provider: config.llmProvider,
+    model: config.aiModel,
+    ollamaHost: config.ollamaHost,
+    llamaCppUrl: config.llamaCppUrl,
+    providerApiKeys: config.providerApiKeys,
+    providerBaseUrls: config.providerBaseUrls,
+    firstTokenTimeoutMs: config.llmFirstTokenTimeoutMs,
+  });
+  const tts = new DualTtsEngine(config.ttsVoices, config.ttsNumThreads);
 
-  // Connect MCP Server Bridge first, then warm up NMT & TTS in background
   await mcp.connect();
   void nmt.init();
   void tts.init();
 
-  const app = Fastify({ logger: true });
+  const app = Fastify({
+    logger: true,
+    bodyLimit: 25 * 1024 * 1024, // 25 MB for PDFs, Excel, DOCX, and SQLite DBs
+  });
   await app.register(cors, { origin: true });
   await app.register(websocket);
 
@@ -76,6 +106,7 @@ async function main(): Promise<void> {
       llm.refreshHealth(),
     ]);
     const ttsStatus = tts.getStatus();
+    const publicAi = llm.getPublicSettings();
     return {
       ok: true,
       services: {
@@ -84,13 +115,35 @@ async function main(): Promise<void> {
         nllbError: nmt.lastError,
         whisperSi: asrStatus.whisperSi,
         whisperTa: asrStatus.whisperTa,
+        whisperEn: asrStatus.whisperEn,
         llm: llmStatus,
+        llmModel: publicAi.active.model,
         ttsSi: ttsStatus.ttsSi,
         ttsTa: ttsStatus.ttsTa,
+        ttsEn: ttsStatus.ttsEn,
+        ttsVoices: ttsStatus.ttsVoices,
       },
     };
   });
 
+  // Multi-Provider AI Endpoints
+  app.get("/api/ai/providers", async () => {
+    return llm.getPublicSettings();
+  });
+
+  app.post("/api/ai/config", async (request) => {
+    const parsed = AiRuntimeConfigSchema.parse(request.body);
+    llm.updateDefaultConfig(parsed);
+    await llm.refreshHealth();
+    return llm.getPublicSettings();
+  });
+
+  app.post("/api/ai/models", async (request) => {
+    const parsed = FetchModelsBodySchema.parse(request.body);
+    return llm.fetchProviderModels(parsed);
+  });
+
+  // Glossaries
   app.get("/api/glossaries", async (request) => {
     const q = request.query as { domain?: string; dialect?: string };
     const domain = q.domain ? DomainModeSchema.parse(q.domain) : undefined;
@@ -106,12 +159,58 @@ async function main(): Promise<void> {
     return { item: saved };
   });
 
+  // Multi-Format Knowledge Ingestion (PDF, Excel, CSV, Word, SQLite, Schemas, Text)
+  app.get("/api/knowledge", async () => {
+    const items = await mcp.listKnowledgeSources();
+    return { items };
+  });
+
+  app.post("/api/knowledge/ingest", async (request, reply) => {
+    const body = IngestKnowledgeBodySchema.parse(request.body);
+    const result = await mcp.ingestKnowledge(body);
+    reply.code(201);
+    return result;
+  });
+
+  app.delete("/api/knowledge/:sourceId", async (request) => {
+    const params = request.params as { sourceId: string };
+    const removed = await mcp.deleteKnowledgeSource(params.sourceId);
+    return { sourceId: params.sourceId, removed };
+  });
+
+  // Persistent User Memory & Session History
+  app.get("/api/memories", async (request) => {
+    const q = request.query as { sessionId?: string };
+    const items = await mcp.listMemories(q.sessionId);
+    return { items };
+  });
+
+  app.post("/api/memories", async (request, reply) => {
+    const body = SaveMemoryBodySchema.parse(request.body);
+    const saved = await mcp.saveMemory(body);
+    reply.code(201);
+    return { item: saved };
+  });
+
+  app.delete("/api/memories/:memoryId", async (request) => {
+    const params = request.params as { memoryId: string };
+    const removed = await mcp.deleteMemory(params.memoryId);
+    return { memoryId: params.memoryId, removed };
+  });
+
+  app.get("/api/sessions/:sessionId/turns", async (request) => {
+    const params = request.params as { sessionId: string };
+    const items = await mcp.getSessionTurns(params.sessionId);
+    return { items };
+  });
+
   app.delete("/api/sessions/:sessionId", async (request) => {
     const params = request.params as { sessionId: string };
     const removed = await mcp.purgeSession(params.sessionId);
     return { sessionId: params.sessionId, removed };
   });
 
+  // Bidirectional Real-Time WebSocket
   app.get("/ws", { websocket: true }, (socket) => {
     const session = new VoiceSessionOrchestrator(socket, {
       config,

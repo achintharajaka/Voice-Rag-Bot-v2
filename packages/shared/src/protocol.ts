@@ -1,30 +1,55 @@
 import { z } from "zod";
 import type {
   GlossaryMatchSummary,
+  KnowledgeChunkMatch,
   LangCode,
   LatencyMetrics,
+  MemoryRecord,
   SubsystemHealth,
 } from "./types.js";
 
-export const LangCodeSchema = z.enum(["sin_Sinh", "tam_Taml"]);
+export const LangCodeSchema = z.enum(["sin_Sinh", "tam_Taml", "eng_Latn"]);
 export const DomainModeSchema = z.enum(["medical", "legal", "civic", "general"]);
 export const DialectHintSchema = z.enum(["standard", "jaffna_ta", "upcountry"]);
 export const ChannelModeSchema = z.enum(["dual", "auto"]);
+export const VoiceGenderSchema = z.enum(["female", "male"]);
+export const AiProviderIdSchema = z.enum([
+  "ollama",
+  "llama_cpp",
+  "local_nllb",
+  "gemini",
+  "claude",
+  "openai",
+  "grok",
+  "openai_compatible",
+]);
+
+export const AiRuntimeConfigSchema = z.object({
+  provider: AiProviderIdSchema,
+  model: z.string().min(1),
+  apiKey: z.string().optional(),
+  baseUrl: z.string().optional(),
+  temperature: z.number().min(0).max(2).optional(),
+});
 
 export const SessionConfigMessageSchema = z.object({
   type: z.literal("session_config"),
   sessionId: z.string().min(1),
   speakerRole: LangCodeSchema,
+  targetLang: LangCodeSchema.optional(),
   channelMode: ChannelModeSchema.optional().default("dual"),
   domain: DomainModeSchema.default("medical"),
   dialect: DialectHintSchema.default("standard"),
+  voiceGender: VoiceGenderSchema.optional().default("female"),
   ttsEnabled: z.boolean().optional().default(true),
+  aiConfig: AiRuntimeConfigSchema.optional(),
 });
 
 export const TextTurnMessageSchema = z.object({
   type: z.literal("text_turn"),
-  text: z.string().min(1).max(2000),
+  text: z.string().min(1).max(4000),
   speakerRole: LangCodeSchema.optional(),
+  targetLang: LangCodeSchema.optional(),
 });
 
 export const FlushAudioMessageSchema = z.object({
@@ -35,6 +60,13 @@ export const ClearSessionMessageSchema = z.object({
   type: z.literal("clear_session"),
 });
 
+export const SpeakTextMessageSchema = z.object({
+  type: z.literal("speak_text"),
+  text: z.string().min(1).max(4000),
+  lang: LangCodeSchema,
+  voiceGender: VoiceGenderSchema.optional(),
+});
+
 export const PingMessageSchema = z.object({
   type: z.literal("ping"),
   timestamp: z.number().optional(),
@@ -43,6 +75,7 @@ export const PingMessageSchema = z.object({
 export const ClientControlMessageSchema = z.discriminatedUnion("type", [
   SessionConfigMessageSchema,
   TextTurnMessageSchema,
+  SpeakTextMessageSchema,
   FlushAudioMessageSchema,
   ClearSessionMessageSchema,
   PingMessageSchema,
@@ -79,6 +112,8 @@ export type ServerControlEvent =
       isFinal: boolean;
       fallbackUsed?: boolean;
       appliedGlossaries?: GlossaryMatchSummary[];
+      appliedKnowledge?: KnowledgeChunkMatch[];
+      appliedMemories?: MemoryRecord[];
       timestamp: number;
     }
   | {
@@ -158,7 +193,7 @@ export function decodeTtsAudioFrame(data: ArrayBuffer | Uint8Array): DecodedTtsA
 export function int16ToFloat32(pcm: Int16Array): Float32Array {
   const out = new Float32Array(pcm.length);
   for (let i = 0; i < pcm.length; i++) {
-    const s = pcm[i];
+    const s = pcm[i]!;
     out[i] = s < 0 ? s / 32768 : s / 32767;
   }
   return out;
@@ -167,7 +202,7 @@ export function int16ToFloat32(pcm: Int16Array): Float32Array {
 export function float32ToInt16(samples: Float32Array): Int16Array {
   const out = new Int16Array(samples.length);
   for (let i = 0; i < samples.length; i++) {
-    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    const clamped = Math.max(-1, Math.min(1, samples[i]!));
     out[i] = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
   }
   return out;
@@ -192,13 +227,13 @@ export function encodeWav16kMono(samples: Float32Array | Int16Array, sampleRate 
   view.setUint32(4, 36 + dataSize, true);
   writeAscii(8, "WAVE");
   writeAscii(12, "fmt ");
-  view.setUint32(16, 16, true); // PCM chunk size
-  view.setUint16(20, 1, true); // PCM format
-  view.setUint16(22, 1, true); // mono
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
   view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true); // byte rate
-  view.setUint16(32, 2, true); // block align
-  view.setUint16(34, 16, true); // bits per sample
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
   writeAscii(36, "data");
   view.setUint32(40, dataSize, true);
 
@@ -209,19 +244,42 @@ export function encodeWav16kMono(samples: Float32Array | Int16Array, sampleRate 
 }
 
 /**
- * Simple Unicode block heuristic for Sinhala (\u0D80-\u0DFF) vs Tamil (\u0B80-\u0BFF).
+ * Detects Sinhala (\u0D80-\u0DFF), Tamil (\u0B80-\u0BFF), or English/Latin ([A-Za-z]).
  */
-export function detectIndicScript(text: string): LangCode | null {
+export function detectScript(text: string): LangCode | null {
   let sinhalaCount = 0;
   let tamilCount = 0;
+  let latinCount = 0;
   for (const ch of text) {
     const code = ch.codePointAt(0) ?? 0;
     if (code >= 0x0d80 && code <= 0x0dff) {
       sinhalaCount++;
     } else if (code >= 0x0b80 && code <= 0x0bff) {
       tamilCount++;
+    } else if ((code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)) {
+      latinCount++;
     }
   }
-  if (sinhalaCount === 0 && tamilCount === 0) return null;
-  return sinhalaCount >= tamilCount ? "sin_Sinh" : "tam_Taml";
+  if (sinhalaCount === 0 && tamilCount === 0 && latinCount === 0) return null;
+  if (sinhalaCount >= tamilCount && sinhalaCount >= latinCount && sinhalaCount > 0) {
+    return "sin_Sinh";
+  }
+  if (tamilCount >= sinhalaCount && tamilCount >= latinCount && tamilCount > 0) {
+    return "tam_Taml";
+  }
+  return "eng_Latn";
+}
+
+/**
+ * Preserved alias matching original indic-only detection signature (returns null for Latin-only).
+ */
+export function detectIndicScript(text: string): "sin_Sinh" | "tam_Taml" | null {
+  const s = detectScript(text);
+  return s === "sin_Sinh" || s === "tam_Taml" ? s : null;
+}
+
+export function resolveDefaultTargetLang(srcLang: LangCode): LangCode {
+  if (srcLang === "sin_Sinh") return "tam_Taml";
+  if (srcLang === "tam_Taml") return "sin_Sinh";
+  return "sin_Sinh";
 }

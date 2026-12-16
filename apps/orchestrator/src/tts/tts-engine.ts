@@ -1,59 +1,89 @@
 import fs from "node:fs";
 import sherpaOnnx from "sherpa-onnx-node";
 import * as piperPhonemize from "piper-phonemize-node";
-import type { LangCode } from "@voice-rag/shared";
+import type { LangCode, VoiceAvailability, VoiceGender } from "@voice-rag/shared";
+import type { VoiceModelPaths } from "../config.js";
 
 export interface TtsSynthesizedAudio {
   samples: Float32Array;
   sampleRate: number;
+  genderUsed: VoiceGender;
 }
 
-export interface TtsModelSpec {
-  modelPath: string;
-  tokensPath: string;
-  mode: "piper" | "mms";
-  espeakVoice: "si" | "ta";
+interface LoadedVoice {
+  tts: sherpaOnnx.OfflineTts;
+  spec: VoiceModelPaths;
+  gender: VoiceGender;
 }
 
 export class DualTtsEngine {
-  private siTts: sherpaOnnx.OfflineTts | null = null;
-  private taTts: sherpaOnnx.OfflineTts | null = null;
+  private voices: Record<LangCode, Partial<Record<VoiceGender, LoadedVoice>>> = {
+    sin_Sinh: {},
+    tam_Taml: {},
+    eng_Latn: {},
+  };
   private initPromise: Promise<void> | null = null;
 
   constructor(
-    private readonly siSpec: TtsModelSpec,
-    private readonly taSpec: TtsModelSpec,
+    private readonly voiceConfigs: Record<LangCode, Record<VoiceGender, VoiceModelPaths>>,
     private readonly numThreads = 4
   ) {}
 
   async init(): Promise<void> {
     if (this.initPromise) return this.initPromise;
     this.initPromise = (async () => {
-      const [si, ta] = await Promise.all([
-        this.loadModel("sin_Sinh", this.siSpec),
-        this.loadModel("tam_Taml", this.taSpec),
-      ]);
-      this.siTts = si;
-      this.taTts = ta;
+      const tasks: Promise<void>[] = [];
+      for (const lang of ["sin_Sinh", "tam_Taml", "eng_Latn"] as LangCode[]) {
+        for (const gender of ["female", "male"] as VoiceGender[]) {
+          const spec = this.voiceConfigs[lang][gender];
+          tasks.push(
+            this.loadModel(lang, gender, spec).then((loaded) => {
+              if (loaded) {
+                this.voices[lang][gender] = loaded;
+              }
+            })
+          );
+        }
+      }
+      await Promise.all(tasks);
     })();
     return this.initPromise;
   }
 
-  getStatus(): { ttsSi: boolean; ttsTa: boolean } {
+  getStatus(): {
+    ttsSi: boolean;
+    ttsTa: boolean;
+    ttsEn: boolean;
+    ttsVoices: Record<LangCode, VoiceAvailability>;
+  } {
+    const ttsVoices: Record<LangCode, VoiceAvailability> = {
+      sin_Sinh: {
+        female: Boolean(this.voices.sin_Sinh.female),
+        male: Boolean(this.voices.sin_Sinh.male),
+      },
+      tam_Taml: {
+        female: Boolean(this.voices.tam_Taml.female),
+        male: Boolean(this.voices.tam_Taml.male),
+      },
+      eng_Latn: {
+        female: Boolean(this.voices.eng_Latn.female),
+        male: Boolean(this.voices.eng_Latn.male),
+      },
+    };
     return {
-      ttsSi: this.siTts !== null,
-      ttsTa: this.taTts !== null,
+      ttsSi: ttsVoices.sin_Sinh.female || ttsVoices.sin_Sinh.male,
+      ttsTa: ttsVoices.tam_Taml.female || ttsVoices.tam_Taml.male,
+      ttsEn: ttsVoices.eng_Latn.female || ttsVoices.eng_Latn.male,
+      ttsVoices,
     };
   }
 
   private async loadModel(
     lang: LangCode,
-    spec: TtsModelSpec
-  ): Promise<sherpaOnnx.OfflineTts | null> {
+    gender: VoiceGender,
+    spec: VoiceModelPaths
+  ): Promise<LoadedVoice | null> {
     if (!fs.existsSync(spec.modelPath) || !fs.existsSync(spec.tokensPath)) {
-      console.warn(
-        `[TTS] ${lang} model missing (${spec.modelPath}); run pnpm setup:models to enable ${lang} voice.`
-      );
       return null;
     }
 
@@ -71,11 +101,11 @@ export class DualTtsEngine {
         maxNumSentences: 1,
       });
       console.log(
-        `[TTS] Loaded ${lang} (${spec.mode}) @ ${tts.sampleRate} Hz`
+        `[TTS] Loaded ${lang} (${gender}, ${spec.mode}) @ ${tts.sampleRate} Hz`
       );
-      return tts;
+      return { tts, spec, gender };
     } catch (err) {
-      console.error(`[TTS] Failed to load ${lang} model:`, err);
+      console.error(`[TTS] Failed to load ${lang} (${gender}) model:`, err);
       return null;
     }
   }
@@ -83,7 +113,8 @@ export class DualTtsEngine {
   async synthesize(
     text: string,
     lang: LangCode,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    preferredGender: VoiceGender = "female"
   ): Promise<TtsSynthesizedAudio | null> {
     if (signal?.aborted) return null;
     const cleaned = text.trim();
@@ -92,16 +123,17 @@ export class DualTtsEngine {
     await this.init();
     if (signal?.aborted) return null;
 
-    const tts = lang === "sin_Sinh" ? this.siTts : this.taTts;
-    const spec = lang === "sin_Sinh" ? this.siSpec : this.taSpec;
-    if (!tts) return null;
+    const langBucket = this.voices[lang];
+    const fallbackGender: VoiceGender = preferredGender === "female" ? "male" : "female";
+    const loaded = langBucket[preferredGender] ?? langBucket[fallbackGender];
+    if (!loaded) return null;
 
     try {
       let audio: sherpaOnnx.GeneratedAudio;
 
-      if (spec.mode === "piper") {
+      if (loaded.spec.mode === "piper") {
         const phonemeCodepoints = piperPhonemize
-          .phonemize(cleaned, spec.espeakVoice)
+          .phonemize(cleaned, loaded.spec.espeakVoice)
           .filter((sentence) => sentence.length > 0);
 
         if (phonemeCodepoints.length === 0) return null;
@@ -113,20 +145,19 @@ export class DualTtsEngine {
           silenceScale: 0.15,
         });
 
-        audio = await tts.generateAsync({
+        audio = await loaded.tts.generateAsync({
           text: "",
           enableExternalBuffer: true,
           generationConfig,
         });
       } else {
-        // MMS-TTS character vocabularies omit punctuation and unsupported Indic blocks.
         const mmsText = cleaned
           .replace(/[.,?!;:"'“”‘’()[\]{}।]/g, " ")
           .replace(/[\u0D80-\u0DFF]+/g, " ")
           .replace(/\s+/g, " ")
           .trim();
         if (!mmsText) return null;
-        audio = await tts.generateAsync({
+        audio = await loaded.tts.generateAsync({
           text: mmsText,
           sid: 0,
           speed: 1.0,
@@ -138,9 +169,10 @@ export class DualTtsEngine {
       return {
         samples: new Float32Array(audio.samples),
         sampleRate: audio.sampleRate,
+        genderUsed: loaded.gender,
       };
     } catch (err) {
-      console.error(`[TTS] Synthesis error (${lang}):`, err);
+      console.error(`[TTS] Synthesis error (${lang}/${loaded.gender}):`, err);
       return null;
     }
   }

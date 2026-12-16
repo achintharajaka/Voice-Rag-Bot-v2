@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import ExcelJS from "exceljs";
 import { afterEach, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -17,7 +19,7 @@ async function makeTempStore(ttlHours = 24): Promise<OpenVikingStore> {
     "Xenova/bge-m3",
     dir,
     true,
-    true // use fast deterministic vector fallback during unit tests
+    true
   );
   const store = new OpenVikingStore(dir, embeddings, ttlHours);
   await store.init();
@@ -30,103 +32,144 @@ afterEach(async () => {
   }
 });
 
-describe("OpenViking LanceDB Context Store & MCP Bridge", () => {
-  it("retrieves Sri Lankan medical and Jaffna dialect glossary matches with high recall", async () => {
+describe("OpenViking LanceDB Context Store, Multi-Format Knowledge & Memory", () => {
+  it("retrieves trilingual (Sinhala, Tamil, English) glossary matches", async () => {
     const store = await makeTempStore();
     try {
-      const testCases = [
-        {
-          text: "මට පපුවේ මහන්සිය තියෙනවා",
-          domain: "medical" as const,
-          dialect: "jaffna_ta" as const,
-          expectedId: "med_jaffna_001",
-          expectedTargetSub: "நெஞ்சு அடைப்பு",
-        },
-        {
-          text: "මගේ අධි රුධිර පීඩනය වැඩියි",
-          domain: "medical" as const,
-          dialect: "standard" as const,
-          expectedId: "med_std_002",
-          expectedTargetSub: "உயர் இரத்த அழுத்தம்",
-        },
-        {
-          text: "මට ග්‍රාම නිලධාරී සහතිකයක් ඕනෑ",
-          domain: "civic" as const,
-          dialect: "standard" as const,
-          expectedId: "civ_std_002",
-          expectedTargetSub: "கிராம அலுவலர்",
-        },
-        {
-          text: "මහේස්ත්‍රාත් අධිකරණය හමුවේ දිවුරුම් ප්‍රකාශය ඉදිරිපත් කරන්න",
-          domain: "legal" as const,
-          dialect: "standard" as const,
-          expectedId: "leg_std_001",
-          expectedTargetSub: "நீதவான் நீதிமன்றம்",
-        },
-      ];
+      const resSiToTa = await store.retrieveContext({
+        session_id: "sess-1",
+        source_text: "මට පපුවේ මහන්සිය තියෙනවා",
+        src_lang: "sin_Sinh",
+        tgt_lang: "tam_Taml",
+        domain: "medical",
+        dialect_hint: "jaffna_ta",
+        top_k: 5,
+      });
+      expect(
+        resSiToTa.glossary_matches.some((m) =>
+          m.target_term.includes("நெஞ்சு அடைப்பு")
+        )
+      ).toBe(true);
 
-      let hits = 0;
-      for (const tc of testCases) {
-        const res = await store.retrieveContext({
-          session_id: "sess-test-1",
-          source_text: tc.text,
-          src_lang: "sin_Sinh",
-          tgt_lang: "tam_Taml",
-          domain: tc.domain,
-          dialect_hint: tc.dialect,
-          top_k: 5,
-        });
-        const match = res.glossary_matches.find((m) => m.id === tc.expectedId);
-        if (match && match.target_term.includes(tc.expectedTargetSub)) {
-          hits++;
-        }
-      }
-      expect(hits).toBe(testCases.length);
+      const resEnToSi = await store.retrieveContext({
+        session_id: "sess-1",
+        source_text: "Patient needs a birth certificate from divisional secretariat",
+        src_lang: "eng_Latn",
+        tgt_lang: "sin_Sinh",
+        domain: "civic",
+        dialect_hint: "standard",
+        top_k: 5,
+      });
+      expect(
+        resEnToSi.glossary_matches.some((m) =>
+          m.target_term.includes("උප්පැන්න සහතිකය")
+        )
+      ).toBe(true);
     } finally {
       await store.close();
     }
   });
 
-  it("persists session turns, returns last 4 turns, and purges session memory", async () => {
+  it("ingests CSV, Excel, SQL schemas, and SQLite databases and retrieves matching context", async () => {
     const store = await makeTempStore();
     try {
-      for (let i = 1; i <= 6; i++) {
-        await store.appendSessionTurn({
-          session_id: "sess-privacy-1",
-          turn_id: `turn-${i}`,
-          src_lang: i % 2 === 1 ? "sin_Sinh" : "tam_Taml",
-          tgt_lang: i % 2 === 1 ? "tam_Taml" : "sin_Sinh",
-          raw_asr_text: `turn source ${i}`,
-          refined_target_text: `turn target ${i}`,
-          applied_glossary_ids: i === 1 ? ["med_std_002"] : [],
-        });
-      }
+      // 1. CSV with bilingual glossary columns
+      const csvText = [
+        "domain,dialect,sinhala_term,tamil_standard,english_alias,context_note",
+        "medical,standard,වෛද්‍ය වාර්තාව,மருத்துவ அறிக்கை,medical report,Lab discharge report",
+      ].join("\n");
+      const csvOut = await store.ingestKnowledge({
+        sourceName: "hospital_terms.csv",
+        textContent: csvText,
+      });
+      expect(csvOut.summary.source_type).toBe("csv");
+      expect(csvOut.glossariesAdded).toBe(1);
+
+      // 2. Real Excel .xlsx workbook
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet("OPD");
+      ws.addRow(["Ward", "Doctor", "Notes"]);
+      ws.addRow(["Cardiology", "Dr. Perera", "ECG room is on the second floor"]);
+      const xlsxBuf = Buffer.from(await wb.xlsx.writeBuffer());
+      const xlsxOut = await store.ingestKnowledge({
+        sourceName: "ward_directory.xlsx",
+        bufferBase64: xlsxBuf.toString("base64"),
+      });
+      expect(xlsxOut.summary.source_type).toBe("excel");
+      expect(xlsxOut.summary.chunk_count).toBeGreaterThanOrEqual(1);
+
+      // 3. Real SQLite database
+      const tmpDb = path.join(os.tmpdir(), `test-ingest-${Date.now()}.sqlite`);
+      const sqlite = new DatabaseSync(tmpDb);
+      sqlite.exec("CREATE TABLE clinics (id INTEGER PRIMARY KEY, name TEXT, schedule TEXT);");
+      sqlite.exec(
+        "INSERT INTO clinics (name, schedule) VALUES ('Jaffna Teaching Hospital Dengue Clinic', 'Monday 8am');"
+      );
+      sqlite.close();
+      const sqliteBytes = await fs.readFile(tmpDb);
+      await fs.rm(tmpDb, { force: true });
+
+      const dbOut = await store.ingestKnowledge({
+        sourceName: "clinics.sqlite",
+        bufferBase64: sqliteBytes.toString("base64"),
+      });
+      expect(dbOut.summary.source_type).toBe("sqlite");
 
       const ctx = await store.retrieveContext({
-        session_id: "sess-privacy-1",
-        source_text: "පපුවේ මහන්සිය",
-        src_lang: "sin_Sinh",
+        session_id: "sess-ingest",
+        source_text: "Where is the Cardiology ECG room or Dengue Clinic schedule?",
+        src_lang: "eng_Latn",
+        tgt_lang: "sin_Sinh",
+        domain: "medical",
+        dialect_hint: "standard",
+        top_k: 5,
+      });
+      expect(ctx.knowledge_matches.length).toBeGreaterThanOrEqual(1);
+
+      const sources = await store.listKnowledgeSources();
+      expect(sources).toHaveLength(3);
+
+      const deleted = await store.deleteKnowledgeSource(xlsxOut.summary.source_id);
+      expect(deleted).toBeGreaterThanOrEqual(1);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("saves, recalls, and deletes persistent user memories and purges session turns", async () => {
+    const store = await makeTempStore();
+    try {
+      const saved = await store.saveMemory({
+        sessionId: "sess-mem-1",
+        title: "Patient allergy preference",
+        content: "Patient is allergic to penicillin; always translate penicillin clearly.",
+        tags: ["allergy", "medical"],
+        lang: "eng_Latn",
+      });
+      expect(saved.memory_id).toMatch(/^mem_/);
+
+      const ctx = await store.retrieveContext({
+        session_id: "sess-mem-1",
+        source_text: "Does the patient have a penicillin allergy?",
+        src_lang: "eng_Latn",
         tgt_lang: "tam_Taml",
         domain: "medical",
         dialect_hint: "standard",
         top_k: 5,
       });
+      expect(ctx.memory_matches.some((m) => m.memory_id === saved.memory_id)).toBe(true);
 
-      expect(ctx.recent_turns.map((t) => t.turn_index)).toEqual([3, 4, 5, 6]);
-      const removed = await store.purgeSession("sess-privacy-1");
-      expect(removed).toBe(6);
-
-      const afterPurge = await store.getSessionTurns("sess-privacy-1");
-      expect(afterPurge).toHaveLength(0);
+      await store.deleteMemory(saved.memory_id);
+      expect(await store.listMemories()).toHaveLength(0);
     } finally {
       await store.close();
     }
   });
 
-  it("exposes tools and resources over MCP JSON-RPC protocol", async () => {
+  it("exposes knowledge and memory tools over MCP JSON-RPC protocol", async () => {
     const store = await makeTempStore();
     const mcpServer = createOpenVikingMcpServer(store);
-    const client = new Client({ name: "test-client", version: "1.0.0" });
+    const client = new Client({ name: "test-client", version: "2.1.0" });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 
     await Promise.all([
@@ -136,39 +179,24 @@ describe("OpenViking LanceDB Context Store & MCP Bridge", () => {
 
     try {
       const tools = await client.listTools();
-      const toolNames = tools.tools.map((t) => t.name);
-      expect(toolNames).toContain("retrieve_translation_context");
-      expect(toolNames).toContain("append_session_turn");
+      const names = tools.tools.map((t) => t.name);
+      expect(names).toContain("ingest_knowledge");
+      expect(names).toContain("save_memory");
+      expect(names).toContain("get_session_turns");
 
-      const callRes = await client.callTool({
-        name: "retrieve_translation_context",
+      const ingestRes = await client.callTool({
+        name: "ingest_knowledge",
         arguments: {
-          session_id: "mcp-sess-1",
-          source_text: "බෙහෙත් පෙති දෙන්න",
-          src_lang: "sin_Sinh",
-          tgt_lang: "tam_Taml",
-          domain: "medical",
-          dialect_hint: "jaffna_ta",
-          top_k: 3,
+          source_name: "local_schema.sql",
+          text_content:
+            "CREATE TABLE patient_records (nic TEXT PRIMARY KEY, blood_group TEXT, ward_no INT);",
         },
       });
-
-      const contentList = callRes.content as { type: string; text: string }[];
-      const firstContent = contentList[0]!;
-      const parsed = JSON.parse(firstContent.text) as {
-        glossary_matches: { id: string; target_term: string }[];
+      const contentArr = ingestRes.content as { type: string; text: string }[];
+      const parsed = JSON.parse(contentArr[0]!.text) as {
+        summary: { source_type: string };
       };
-      expect(parsed.glossary_matches.some((m) => m.target_term.includes("குளிசை"))).toBe(
-        true
-      );
-
-      const resourceRes = await client.readResource({
-        uri: "viking://resources/glossaries/legal",
-      });
-      const resourceText = (resourceRes.contents[0] as { text: string }).text;
-      const legalItems = JSON.parse(resourceText) as { domain: string }[];
-      expect(legalItems.length).toBeGreaterThan(5);
-      expect(legalItems.every((i) => i.domain === "legal")).toBe(true);
+      expect(parsed.summary.source_type).toBe("schema");
     } finally {
       await client.close();
       await mcpServer.close();

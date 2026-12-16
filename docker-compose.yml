@@ -31,7 +31,7 @@ services:
       - mcp-openviking-server
     environment:
       ORCHESTRATOR_HOST: "0.0.0.0"
-      ORCHESTRATOR_PORT: "3000"
+      ORCHESTRATOR_PORT: "3456"
       MCP_HTTP_URL: "http://mcp-openviking-server:3333/mcp"
       WHISPER_SI_URL: "http://whisper-si:8081"
       WHISPER_TA_URL: "http://whisper-ta:8082"
@@ -39,14 +39,11 @@ services:
       OLLAMA_MODEL: "qwen2.5:7b-instruct-q4_K_M"
       HF_CACHE_DIR: "/models/hf-cache"
       VAD_MODEL_PATH: "/models/vad/silero_vad.onnx"
-      TTS_SI_MODEL: "/models/tts/si/si_LK-sinhala-medium.onnx"
-      TTS_SI_TOKENS: "/models/tts/si/tokens.txt"
-      TTS_TA_MODEL: "/models/tts/ta/model.onnx"
-      TTS_TA_TOKENS: "/models/tts/ta/tokens.txt"
+      MODELS_DIR: "/models"
     volumes:
       - ./models:/models
     ports:
-      - "3000:3000"
+      - "3456:3456"
 
   react-ui:
     build:

@@ -4,18 +4,21 @@
  * Downloads open-source weights and runtime binaries into ./models/
  *
  * Flags:
- *   --core   Download Silero VAD ONNX + Sinhala Piper TTS ONNX + Tamil MMS-TTS ONNX (~210 MB)
- *   --asr    Download prebuilt whisper.cpp binary (Win/Linux) + Sinhala & Tamil GGML models (~480 MB)
- *   --hf     Warm @huggingface/transformers cache (Xenova/bge-m3 + Xenova/nllb-200-distilled-600M)
- *   --cuda   Prefer CUDA whisper.cpp binary on Windows (when --asr is passed)
- *   --all    Run --core, --asr, and --hf
+ *   --core    Download Silero VAD ONNX + Sinhala Female Piper + Tamil MMS-TTS ONNX (~210 MB)
+ *   --voices  Download all 6 Male & Female Piper ONNX voices (Sinhala, Tamil, English) (~315 MB)
+ *   --asr     Download prebuilt whisper.cpp binary (Win/Linux) + Sinhala & Tamil GGML models (~480 MB)
+ *   --hf      Warm @huggingface/transformers cache (Xenova/bge-m3 + Xenova/nllb-200-distilled-600M)
+ *   --cuda    Prefer CUDA whisper.cpp binary on Windows (when --asr is passed)
+ *   --all     Run --core, --voices, --asr, and --hf
  */
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { Readable } from "node:stream";
 import { pipeline as streamPipeline } from "node:stream/promises";
+import { pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const MODELS_DIR = path.join(ROOT, "models");
@@ -23,6 +26,7 @@ const MODELS_DIR = path.join(ROOT, "models");
 const args = new Set(process.argv.slice(2));
 const runAll = args.has("--all");
 const runCore = runAll || args.has("--core") || args.size === 0;
+const runVoices = runAll || args.has("--voices");
 const runAsr = runAll || args.has("--asr");
 const runHf = runAll || args.has("--hf");
 const useCuda = args.has("--cuda");
@@ -44,10 +48,6 @@ async function downloadFile(url, destPath) {
   await fsp.rename(tmpPath, destPath);
 }
 
-/**
- * Pure-Node protobuf wire encoder/patcher for ONNX ModelProto.metadata_props (field #14).
- * Required so sherpa-onnx OfflineTts recognizes community Piper ONNX exports without Python onnx.
- */
 function encodeVarint(value) {
   const bytes = [];
   let v = BigInt(value);
@@ -85,7 +85,6 @@ function encodeStringEntry(key, value) {
     encodeVarint(vBuf.length),
     vBuf,
   ]);
-  // Field 14, wire type 2 (length-delimited): (14 << 3) | 2 = 0x72
   return Buffer.concat([Buffer.from([0x72]), encodeVarint(entry.length), entry]);
 }
 
@@ -114,7 +113,6 @@ async function patchOnnxMetadata(onnxPath, metadata) {
       throw new Error(`Unsupported protobuf wireType ${wireType} at ${start}`);
     }
 
-    // Strip any old field #14 (metadata_props) before writing clean metadata
     if (fieldNumber !== 14) {
       keptSlices.push(buf.subarray(start, pos));
     }
@@ -140,45 +138,50 @@ async function generatePiperTokensTxt(jsonPath, tokensPath) {
   return config;
 }
 
-async function setupCore() {
-  console.log("\n=== Setting up Core Models (Silero VAD + Sinhala & Tamil TTS) ===");
+async function setupPiperVoice(spec) {
+  const onnxPath = path.join(MODELS_DIR, "tts", spec.relDir, spec.onnxFile);
+  const jsonPath = path.join(MODELS_DIR, "tts", spec.relDir, spec.jsonFile);
+  const tokensPath = path.join(MODELS_DIR, "tts", spec.relDir, "tokens.txt");
 
-  // 1. Silero VAD ONNX
+  await downloadFile(spec.onnxUrl, onnxPath);
+  await downloadFile(spec.jsonUrl, jsonPath);
+
+  const cfg = await generatePiperTokensTxt(jsonPath, tokensPath);
+  await patchOnnxMetadata(onnxPath, {
+    model_type: "vits",
+    comment: "piper",
+    language: spec.languageName,
+    voice: cfg.espeak?.voice ?? spec.defaultEspeakVoice,
+    version: 1,
+    has_espeak: 1,
+    has_g2pw: 0,
+    n_speakers: cfg.num_speakers ?? 1,
+    sample_rate: cfg.audio?.sample_rate ?? 22050,
+  });
+  console.log(`[ok]   ${spec.label} ready (${cfg.audio?.sample_rate ?? 22050} Hz)`);
+}
+
+async function setupCore() {
+  console.log("\n=== Setting up Core Models (Silero VAD + Sinhala Female + Tamil MMS) ===");
+
   await downloadFile(
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
     path.join(MODELS_DIR, "vad", "silero_vad.onnx")
   );
 
-  // 2. Sinhala Piper TTS ONNX (MIT - OpenSLR 30)
-  const siDir = path.join(MODELS_DIR, "tts", "si");
-  const siOnnx = path.join(siDir, "si_LK-sinhala-medium.onnx");
-  const siJson = path.join(siDir, "si_LK-sinhala-medium.onnx.json");
-  const siTokens = path.join(siDir, "tokens.txt");
-
-  await downloadFile(
-    "https://huggingface.co/chan4lk/piper-tts-sinhala/resolve/main/si_LK-sinhala-medium.onnx",
-    siOnnx
-  );
-  await downloadFile(
-    "https://huggingface.co/chan4lk/piper-tts-sinhala/resolve/main/si_LK-sinhala-medium.onnx.json",
-    siJson
-  );
-
-  const siConfig = await generatePiperTokensTxt(siJson, siTokens);
-  await patchOnnxMetadata(siOnnx, {
-    model_type: "vits",
-    comment: "piper",
-    language: "Sinhala",
-    voice: siConfig.espeak?.voice ?? "si",
-    version: 1,
-    has_espeak: 1,
-    has_g2pw: 0,
-    n_speakers: siConfig.num_speakers ?? 1,
-    sample_rate: siConfig.audio?.sample_rate ?? 22050,
+  await setupPiperVoice({
+    label: "Sinhala Female (chan4lk OpenSLR-30)",
+    relDir: "si",
+    onnxFile: "si_LK-sinhala-medium.onnx",
+    jsonFile: "si_LK-sinhala-medium.onnx.json",
+    onnxUrl:
+      "https://huggingface.co/chan4lk/piper-tts-sinhala/resolve/main/si_LK-sinhala-medium.onnx",
+    jsonUrl:
+      "https://huggingface.co/chan4lk/piper-tts-sinhala/resolve/main/si_LK-sinhala-medium.onnx.json",
+    languageName: "Sinhala",
+    defaultEspeakVoice: "si",
   });
-  console.log("[ok]   Patched Sinhala Piper ONNX metadata & tokens.txt");
 
-  // 3. Tamil MMS-TTS ONNX (Pre-exported facebook/mms-tts-tam for sherpa-onnx)
   const taDir = path.join(MODELS_DIR, "tts", "ta");
   await downloadFile(
     "https://huggingface.co/willwade/mms-tts-multilingual-models-onnx/resolve/main/tam/model.onnx",
@@ -188,7 +191,110 @@ async function setupCore() {
     "https://huggingface.co/willwade/mms-tts-multilingual-models-onnx/resolve/main/tam/tokens.txt",
     path.join(taDir, "tokens.txt")
   );
-  console.log("[ok]   Tamil MMS-TTS ONNX ready");
+  console.log("[ok]   Tamil MMS-TTS ONNX fallback ready");
+}
+
+async function setupAllMaleFemaleVoices() {
+  console.log("\n=== Setting up Male & Female Voices (Sinhala, Tamil, English) ===");
+
+  const voices = [
+    {
+      label: "Sinhala Female (chan4lk OpenSLR-30)",
+      relDir: path.join("si", "female"),
+      onnxFile: "si_LK-sinhala-medium.onnx",
+      jsonFile: "si_LK-sinhala-medium.onnx.json",
+      onnxUrl:
+        "https://huggingface.co/chan4lk/piper-tts-sinhala/resolve/main/si_LK-sinhala-medium.onnx",
+      jsonUrl:
+        "https://huggingface.co/chan4lk/piper-tts-sinhala/resolve/main/si_LK-sinhala-medium.onnx.json",
+      languageName: "Sinhala",
+      defaultEspeakVoice: "si",
+    },
+    {
+      label: "Sinhala Male (intellisr Mr. Ashoka Weerawardhana)",
+      relDir: path.join("si", "male"),
+      onnxFile: "model.onnx",
+      jsonFile: "model.onnx.json",
+      onnxUrl:
+        "https://huggingface.co/intellisr/sinhala-tts-piper-v1/resolve/main/model.onnx",
+      jsonUrl:
+        "https://huggingface.co/intellisr/sinhala-tts-piper-v1/resolve/main/model.onnx.json",
+      languageName: "Sinhala",
+      defaultEspeakVoice: "si",
+    },
+    {
+      label: "Tamil Female (Jeyaram-K HemaLatha)",
+      relDir: path.join("ta", "female"),
+      onnxFile: "ta_IN-HemaLatha-medium.onnx",
+      jsonFile: "ta_IN-HemaLatha-medium.onnx.json",
+      onnxUrl:
+        "https://huggingface.co/Jeyaram-K/piper-tamil-voices/resolve/main/ta_IN-HemaLatha-medium/ta_IN-HemaLatha-medium.onnx",
+      jsonUrl:
+        "https://huggingface.co/Jeyaram-K/piper-tamil-voices/resolve/main/ta_IN-HemaLatha-medium/ta_IN-HemaLatha-medium.onnx.json",
+      languageName: "Tamil",
+      defaultEspeakVoice: "ta",
+    },
+    {
+      label: "Tamil Male (Jeyaram-K ValluvarNeural)",
+      relDir: path.join("ta", "male"),
+      onnxFile: "ta_IN-ValluvarNeural-medium.onnx",
+      jsonFile: "ta_IN-ValluvarNeural-medium.onnx.json",
+      onnxUrl:
+        "https://huggingface.co/Jeyaram-K/piper-tamil-voices/resolve/main/ta_IN-ValluvarNeural-medium/ta_IN-ValluvarNeural-medium.onnx",
+      jsonUrl:
+        "https://huggingface.co/Jeyaram-K/piper-tamil-voices/resolve/main/ta_IN-ValluvarNeural-medium/ta_IN-ValluvarNeural-medium.onnx.json",
+      languageName: "Tamil",
+      defaultEspeakVoice: "ta",
+    },
+    {
+      label: "English Female (US Amy)",
+      relDir: path.join("en", "female"),
+      onnxFile: "en_US-amy-medium.onnx",
+      jsonFile: "en_US-amy-medium.onnx.json",
+      onnxUrl:
+        "https://huggingface.co/speaches-ai/piper-en_US-amy-medium/resolve/main/model.onnx",
+      jsonUrl:
+        "https://huggingface.co/speaches-ai/piper-en_US-amy-medium/resolve/main/config.json",
+      languageName: "English",
+      defaultEspeakVoice: "en-us",
+    },
+    {
+      label: "English Male (US Ryan)",
+      relDir: path.join("en", "male"),
+      onnxFile: "en_US-ryan-medium.onnx",
+      jsonFile: "en_US-ryan-medium.onnx.json",
+      onnxUrl:
+        "https://huggingface.co/speaches-ai/piper-en_US-ryan-medium/resolve/main/model.onnx",
+      jsonUrl:
+        "https://huggingface.co/speaches-ai/piper-en_US-ryan-medium/resolve/main/config.json",
+      languageName: "English",
+      defaultEspeakVoice: "en-us",
+    },
+  ];
+
+  for (const voice of voices) {
+    // Reuse si/si_LK-sinhala-medium.onnx if already downloaded in --core
+    if (voice.relDir === path.join("si", "female")) {
+      const legacyOnnx = path.join(MODELS_DIR, "tts", "si", "si_LK-sinhala-medium.onnx");
+      const legacyJson = path.join(
+        MODELS_DIR,
+        "tts",
+        "si",
+        "si_LK-sinhala-medium.onnx.json"
+      );
+      const targetDir = path.join(MODELS_DIR, "tts", voice.relDir);
+      await fsp.mkdir(targetDir, { recursive: true });
+      const targetOnnx = path.join(targetDir, voice.onnxFile);
+      const targetJson = path.join(targetDir, voice.jsonFile);
+      if (fs.existsSync(legacyOnnx) && !fs.existsSync(targetOnnx)) {
+        await fsp.copyFile(legacyOnnx, targetOnnx);
+      }
+      if (fs.existsSync(legacyJson) && !fs.existsSync(targetJson)) {
+        await fsp.copyFile(legacyJson, targetJson);
+      }
+    }
+    await setupPiperVoice(voice);
+  }
 }
 
 async function setupAsr() {
@@ -218,7 +324,6 @@ async function setupAsr() {
         ],
         { stdio: "inherit" }
       );
-      // Flatten Release/ subfolder if archive extracts nested directory
       const nestedRelease = path.join(binDir, "Release");
       if (fs.existsSync(nestedRelease)) {
         for (const f of await fsp.readdir(nestedRelease)) {
@@ -243,12 +348,14 @@ async function setupAsr() {
     "https://huggingface.co/Pomni/whisper-tamil-small-ggml-allquants/resolve/main/ggml-tamil-small-q5_1.bin",
     path.join(asrDir, "ggml-tamil-small-q5_1.bin")
   );
-  console.log("[ok]   Sinhala & Tamil Whisper GGML models ready");
+  console.log("[ok]   Sinhala, Tamil & multilingual English Whisper GGML models ready");
 }
 
 async function setupHfModels() {
   console.log("\n=== Pre-warming HuggingFace ONNX Models (BGE-M3 + NLLB-200) ===");
-  const { env, pipeline } = await import("@huggingface/transformers");
+  const req = createRequire(path.join(ROOT, "apps", "orchestrator", "package.json"));
+  const transformersEntry = req.resolve("@huggingface/transformers");
+  const { env, pipeline } = await import(pathToFileURL(transformersEntry).href);
   env.cacheDir = path.join(MODELS_DIR, "hf-cache");
   env.localModelPath = path.join(MODELS_DIR, "hf-cache");
   env.allowRemoteModels = true;
@@ -262,6 +369,7 @@ async function setupHfModels() {
 
 async function main() {
   if (runCore) await setupCore();
+  if (runVoices) await setupAllMaleFemaleVoices();
   if (runAsr) await setupAsr();
   if (runHf) await setupHfModels();
   console.log("\nModel setup completed.");
