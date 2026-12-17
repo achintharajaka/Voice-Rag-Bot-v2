@@ -1,0 +1,25 @@
+# Self-Hosted LiveKit Server Configuration (Apache-2.0, Zero Cloud)
+port: 7880
+bind_address: ""
+
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50100
+  use_external_ip: false
+
+redis:
+  address: redis:6379
+
+keys:
+  devkey: secret
+
+# Optional: notify Voice RAG Bot orchestrator immediately when SIP call rooms start
+webhook:
+  api_key: devkey
+  urls:
+    - http://host.docker.internal:3456/api/telephony/livekit/webhook
+    - http://voice-orchestrator:3456/api/telephony/livekit/webhook
+
+logging:
+  level: info

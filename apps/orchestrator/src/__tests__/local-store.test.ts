@@ -204,4 +204,57 @@ describe("LocalPersistenceStore Auth & Conversation Persistence", () => {
       store.close();
     }
   });
+
+  it("encrypts SIP password and LiveKit secret with AES-256-GCM in SQLite and persists voice transport config", async () => {
+    const dbPath = await makeDbPath();
+    const defaults = {
+      transport: "livekit" as const,
+      livekitUrl: "ws://127.0.0.1:7880",
+      livekitApiKey: "devkey",
+      livekitApiSecret: "secret",
+      sipPort: 5060,
+      sipRtpPortRange: "10000-20000",
+      pbxSipDomain: "",
+      pbxSipUsername: "",
+      pbxSipPassword: "",
+      pbxFallbackExtension: "100",
+      pipecatUrl: "ws://127.0.0.1:8765",
+      jambonzWsUrl: "ws://127.0.0.1:3001",
+      codecPreference: "opus" as const,
+    };
+
+    const store = new LocalPersistenceStore(dbPath, { authSecret: "unit-test-secret" });
+    try {
+      const saved = store.saveVoiceTransportConfig(
+        {
+          transport: "jambonz",
+          pbxSipDomain: "pbx.hospital.lk",
+          pbxSipUsername: "trunk01",
+          pbxSipPassword: "SuperSecretSipPassword!99",
+          livekitApiSecret: "MyLiveKitSecret1234",
+          pbxFallbackExtension: "205",
+        },
+        defaults
+      );
+      expect(saved.pub.transport).toBe("jambonz");
+      expect(saved.pub.hasPbxPassword).toBe(true);
+      expect(saved.pub.hasLivekitSecret).toBe(true);
+      expect(JSON.stringify(saved.pub)).not.toContain("SuperSecretSipPassword!99");
+      expect(JSON.stringify(saved.pub)).not.toContain("MyLiveKitSecret1234");
+    } finally {
+      store.close();
+    }
+
+    const reopened = new LocalPersistenceStore(dbPath, { authSecret: "unit-test-secret" });
+    try {
+      const loaded = reopened.getVoiceTransportConfig(defaults);
+      expect(loaded.runtime.transport).toBe("jambonz");
+      expect(loaded.runtime.pbxSipDomain).toBe("pbx.hospital.lk");
+      expect(loaded.runtime.pbxSipPassword).toBe("SuperSecretSipPassword!99");
+      expect(loaded.runtime.livekitApiSecret).toBe("MyLiveKitSecret1234");
+      expect(loaded.runtime.pbxFallbackExtension).toBe("205");
+    } finally {
+      reopened.close();
+    }
+  });
 });

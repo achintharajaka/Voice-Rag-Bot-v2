@@ -33,6 +33,8 @@ import {
   type SubsystemHealth,
   type UserPreferences,
   type VoiceGender,
+  type VoiceTransportHealth,
+  type VoiceTransportPublicConfig,
 } from "@voice-rag/shared";
 import { AccountModal } from "./components/AccountModal.js";
 import { AuthScreen } from "./components/AuthScreen.js";
@@ -198,6 +200,31 @@ export function App() {
   const [memoryCheckMessage, setMemoryCheckMessage] = useState<string | null>(null);
   const [memoryCheckOk, setMemoryCheckOk] = useState(false);
   const [memoryInsights, setMemoryInsights] = useState<MemoryEngineInsights | null>(null);
+
+  // Voice Transport & SIP / PBX State
+  const [voiceTransportConfig, setVoiceTransportConfig] =
+    useState<VoiceTransportPublicConfig>({
+      transport: "livekit",
+      livekitUrl: "ws://127.0.0.1:7880",
+      livekitApiKey: "devkey",
+      hasLivekitSecret: true,
+      livekitSecretHint: "••••••••",
+      sipPort: 5060,
+      sipRtpPortRange: "10000-20000",
+      pbxSipDomain: "",
+      pbxSipUsername: "",
+      hasPbxPassword: false,
+      pbxPasswordHint: "",
+      pbxFallbackExtension: "100",
+      pipecatUrl: "ws://127.0.0.1:8765",
+      jambonzWsUrl: "ws://127.0.0.1:3001",
+      codecPreference: "opus",
+    });
+  const [voiceTransportHealth, setVoiceTransportHealth] =
+    useState<VoiceTransportHealth | null>(null);
+  const [transportCheckMessage, setTransportCheckMessage] = useState<string | null>(null);
+  const [transportCheckOk, setTransportCheckOk] = useState(false);
+  const [testingTransport, setTestingTransport] = useState(false);
 
   const [micActive, setMicActive] = useState(false);
   const [vadSpeaking, setVadSpeaking] = useState(false);
@@ -505,6 +532,21 @@ export function App() {
     }
   }, [authFetch]);
 
+  const loadVoiceTransport = useCallback(async () => {
+    try {
+      const res = await authFetch("/api/voice-transport");
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        config?: VoiceTransportPublicConfig;
+        health?: VoiceTransportHealth;
+      };
+      if (data.config) setVoiceTransportConfig(data.config);
+      if (data.health) setVoiceTransportHealth(data.health);
+    } catch {
+      // ignore offline
+    }
+  }, [authFetch]);
+
   useEffect(() => {
     if (!authToken || !authUser) return;
     let active = true;
@@ -548,6 +590,7 @@ export function App() {
         loadGlossaries(),
         loadProviderHints(),
         loadMemoryEngineStatus(),
+        loadVoiceTransport(),
       ]);
     };
 
@@ -564,6 +607,7 @@ export function App() {
     loadGlossaries,
     loadProviderHints,
     loadMemoryEngineStatus,
+    loadVoiceTransport,
   ]);
 
   useEffect(() => {
@@ -618,6 +662,7 @@ export function App() {
     } else if (activeTab === "models") {
       void loadProviderHints();
       void loadMemoryEngineStatus();
+      void loadVoiceTransport();
     }
   }, [
     authToken,
@@ -627,6 +672,7 @@ export function App() {
     loadGlossaries,
     loadProviderHints,
     loadMemoryEngineStatus,
+    loadVoiceTransport,
   ]);
 
   const handleServerEvent = useCallback(
@@ -988,6 +1034,89 @@ export function App() {
     };
     setMemoryCheckOk(Boolean(data.ok));
     setMemoryCheckMessage(data.detail);
+  };
+
+  const buildTransportPayload = (secrets?: {
+    livekitApiSecret?: string;
+    pbxSipPassword?: string;
+  }) => ({
+    transport: voiceTransportConfig.transport,
+    livekitUrl: voiceTransportConfig.livekitUrl,
+    livekitApiKey: voiceTransportConfig.livekitApiKey,
+    ...(secrets?.livekitApiSecret ? { livekitApiSecret: secrets.livekitApiSecret } : {}),
+    sipPort: voiceTransportConfig.sipPort,
+    sipRtpPortRange: voiceTransportConfig.sipRtpPortRange,
+    pbxSipDomain: voiceTransportConfig.pbxSipDomain,
+    pbxSipUsername: voiceTransportConfig.pbxSipUsername,
+    ...(secrets?.pbxSipPassword ? { pbxSipPassword: secrets.pbxSipPassword } : {}),
+    pbxFallbackExtension: voiceTransportConfig.pbxFallbackExtension,
+    pipecatUrl: voiceTransportConfig.pipecatUrl,
+    jambonzWsUrl: voiceTransportConfig.jambonzWsUrl,
+    codecPreference: voiceTransportConfig.codecPreference,
+  });
+
+  const handleTestVoiceTransport = async (secrets?: {
+    livekitApiSecret?: string;
+    pbxSipPassword?: string;
+  }) => {
+    setTestingTransport(true);
+    setTransportCheckMessage(null);
+    try {
+      const res = await authFetch("/api/voice-transport/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildTransportPayload(secrets)),
+      });
+      const data = (await res.json().catch(() => ({ message: "Connection test failed" }))) as {
+        health?: VoiceTransportHealth;
+        message?: string;
+      };
+      if (res.ok && data.health) {
+        setVoiceTransportHealth(data.health);
+        setTransportCheckOk(data.health.connected);
+        setTransportCheckMessage(
+          data.health.connected
+            ? `${data.health.transport} online (${data.health.latencyMs}ms)`
+            : data.health.livekit.ok
+              ? data.health.sipBridge.detail
+              : data.health.livekit.detail || data.health.sipBridge.detail
+        );
+      } else {
+        setTransportCheckOk(false);
+        setTransportCheckMessage(data.message ?? "Transport test failed");
+      }
+    } finally {
+      setTestingTransport(false);
+    }
+  };
+
+  const handleSaveVoiceTransport = async (secrets?: {
+    livekitApiSecret?: string;
+    pbxSipPassword?: string;
+  }) => {
+    setTransportCheckMessage(null);
+    const res = await authFetch("/api/voice-transport/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(buildTransportPayload(secrets)),
+    });
+    const data = (await res.json().catch(() => ({ message: "Failed saving transport config" }))) as {
+      config?: VoiceTransportPublicConfig;
+      health?: VoiceTransportHealth;
+      message?: string;
+    };
+    if (res.ok && data.config) {
+      setVoiceTransportConfig(data.config);
+      if (data.health) setVoiceTransportHealth(data.health);
+      setTransportCheckOk(Boolean(data.health?.connected));
+      setTransportCheckMessage(
+        `Saved ${data.config.transport} (${data.health?.connected ? "Connected" : "Saved; awaiting server"})`
+      );
+      showToast(`Voice transport set to ${data.config.transport}`, true);
+    } else {
+      setTransportCheckOk(false);
+      setTransportCheckMessage(data.message ?? "Failed saving transport config");
+    }
   };
 
   const handleQuickSwitchProvider = (provider: AiProviderId) => {
@@ -1563,6 +1692,17 @@ export function App() {
                 memoryExternalUrls[memoryEngine]
               )
             }
+            voiceTransportConfig={voiceTransportConfig}
+            voiceTransportHealth={voiceTransportHealth}
+            transportCheckMessage={transportCheckMessage}
+            transportCheckOk={transportCheckOk}
+            testingTransport={testingTransport}
+            onChangeVoiceTransportConfig={(patch) => {
+              setVoiceTransportConfig((prev) => ({ ...prev, ...patch }));
+              setTransportCheckMessage(null);
+            }}
+            onTestVoiceTransport={handleTestVoiceTransport}
+            onSaveVoiceTransport={handleSaveVoiceTransport}
             targetLang={targetLang}
             voiceGender={voiceGender}
             ttsEnabled={ttsEnabled}

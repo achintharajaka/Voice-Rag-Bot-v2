@@ -44,7 +44,11 @@ export class OpenVikingMcpClient {
 
   constructor(
     private readonly serverEntryPath: string,
-    private readonly httpUrl?: string
+    private readonly httpUrl?: string,
+    private readonly orchestratorBridge?: {
+      internalUrl: string;
+      internalToken: string;
+    }
   ) {}
 
   async connect(): Promise<void> {
@@ -71,6 +75,12 @@ export class OpenVikingMcpClient {
           env: {
             ...process.env,
             MCP_TRANSPORT: "stdio",
+            ...(this.orchestratorBridge
+              ? {
+                  ORCHESTRATOR_INTERNAL_URL: this.orchestratorBridge.internalUrl,
+                  ORCHESTRATOR_INTERNAL_TOKEN: this.orchestratorBridge.internalToken,
+                }
+              : {}),
           },
         });
         await client.connect(transport);

@@ -9,6 +9,79 @@ export type ReplyLanguageMode = "auto" | LangCode;
 export type MemoryEngineId = "openviking" | "hindsight" | "supermemory";
 export type MemoryEngineMode = "embedded" | "external_local";
 
+export type VoiceTransportId = "livekit" | "pipecat" | "jambonz" | "browser_ws";
+export type TelephonyCodec = "opus" | "pcmu" | "pcma" | "pcm16";
+
+export interface VoiceTransportPreset {
+  id: VoiceTransportId;
+  label: string;
+  license: string;
+  defaultUrl: string;
+  tagline: string;
+  description: string;
+  features: string[];
+  supportsSip: boolean;
+}
+
+export interface VoiceTransportRuntimeConfig {
+  transport: VoiceTransportId;
+  livekitUrl: string;
+  livekitApiKey: string;
+  livekitApiSecret?: string;
+  sipPort: number;
+  sipRtpPortRange: string;
+  pbxSipDomain: string;
+  pbxSipUsername: string;
+  pbxSipPassword?: string;
+  pbxFallbackExtension: string;
+  pipecatUrl: string;
+  jambonzWsUrl: string;
+  codecPreference?: TelephonyCodec;
+}
+
+export interface VoiceTransportPublicConfig {
+  transport: VoiceTransportId;
+  livekitUrl: string;
+  livekitApiKey: string;
+  hasLivekitSecret: boolean;
+  livekitSecretHint: string;
+  sipPort: number;
+  sipRtpPortRange: string;
+  pbxSipDomain: string;
+  pbxSipUsername: string;
+  hasPbxPassword: boolean;
+  pbxPasswordHint: string;
+  pbxFallbackExtension: string;
+  pipecatUrl: string;
+  jambonzWsUrl: string;
+  codecPreference: TelephonyCodec;
+}
+
+export interface VoiceTransportComponentStatus {
+  ok: boolean;
+  detail: string;
+}
+
+export interface VoiceTransportHealth {
+  transport: VoiceTransportId;
+  connected: boolean;
+  livekit: VoiceTransportComponentStatus;
+  sipBridge: VoiceTransportComponentStatus;
+  pbxRegistered: VoiceTransportComponentStatus;
+  endpointUrl: string;
+  latencyMs: number;
+  activeCalls?: number;
+}
+
+export interface CallControlResult {
+  ok: boolean;
+  action: "transfer" | "hangup" | "dtmf" | "outbound";
+  detail: string;
+  callId?: string;
+  extension?: string;
+  digits?: string;
+}
+
 export interface MemoryEngineRuntimeConfig {
   engine: MemoryEngineId;
   mode: MemoryEngineMode;
@@ -254,6 +327,10 @@ export interface SubsystemHealth {
   memoryEngine?: MemoryEngineId;
   memoryEngineMode?: MemoryEngineMode;
   memoryExternalOk?: boolean;
+  voiceTransport?: VoiceTransportId;
+  voiceTransportOk?: boolean;
+  sipBridgeOk?: boolean;
+  pbxRegistered?: boolean;
 }
 
 export type AuthProviderKind = "local" | "gmail";

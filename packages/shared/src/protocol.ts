@@ -25,6 +25,23 @@ export const MemoryEngineRuntimeConfigSchema = z.object({
   mode: MemoryEngineModeSchema.optional().default("embedded"),
   externalUrl: z.string().max(400).optional(),
 });
+export const VoiceTransportIdSchema = z.enum(["livekit", "pipecat", "jambonz", "browser_ws"]);
+export const TelephonyCodecSchema = z.enum(["opus", "pcmu", "pcma", "pcm16"]);
+export const VoiceTransportConfigSchema = z.object({
+  transport: VoiceTransportIdSchema,
+  livekitUrl: z.string().max(400).optional(),
+  livekitApiKey: z.string().max(200).optional(),
+  livekitApiSecret: z.string().max(400).optional(),
+  sipPort: z.number().int().min(1).max(65535).optional(),
+  sipRtpPortRange: z.string().max(40).optional(),
+  pbxSipDomain: z.string().max(250).optional(),
+  pbxSipUsername: z.string().max(160).optional(),
+  pbxSipPassword: z.string().max(400).optional(),
+  pbxFallbackExtension: z.string().max(64).optional(),
+  pipecatUrl: z.string().max(400).optional(),
+  jambonzWsUrl: z.string().max(400).optional(),
+  codecPreference: TelephonyCodecSchema.optional(),
+});
 export const AiProviderIdSchema = z.enum([
   "ollama",
   "llama_cpp",
@@ -345,4 +362,49 @@ export function resolveTurnTargetLanguage(params: {
     return params.configuredTargetLang;
   }
   return resolveDefaultTargetLang(params.srcLang);
+}
+
+/**
+ * Enforces voice-only telephony guardrails before passing LLM output to TTS:
+ * - Strips fenced/inline code blocks, Markdown links/formatting, bullet/numbered list markers,
+ *   URLs, and emojis while preserving Sinhala/Tamil ZWJ conjuncts.
+ * - Limits spoken output to concise 1-3 sentences.
+ */
+export function sanitizeVoiceOnlyText(raw: string, maxSentences = 3): string {
+  if (!raw) return "";
+
+  let cleaned = raw
+    // Remove fenced code blocks completely
+    .replace(/```[\s\S]*?```/g, " ")
+    // Replace Markdown links [label](url) with just label
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|www\.|mailto:|tel:)[^)]+\)/gi, "$1")
+    // Strip bare URLs
+    .replace(/\b(?:https?:\/\/|www\.)\S+/gi, " ")
+    // Strip inline code backticks while keeping spoken word inside
+    .replace(/`([^`]*)`/g, "$1")
+    // Strip Markdown headings and blockquote markers at line start
+    .replace(/^\s{0,3}(?:#{1,6}|>+)\s*/gm, "")
+    // Strip bullet and numbered list markers at line start
+    .replace(/^\s*(?:[-*+•]|\d+[.)])\s+/gm, "")
+    // Strip emphasis / strikethrough tokens
+    .replace(/[*_~]+/g, "")
+    // Strip emojis & pictographic variation selectors without breaking Sinhala ZWJ (\u200D)
+    .replace(/\p{Extended_Pictographic}|\uFE0F|\uFE0E/gu, " ")
+    // Preserve natural pauses across line breaks (add period if line has no ending punctuation)
+    .replace(/([.!?।,:;])\s*[\r\n]+/g, "$1 ")
+    .replace(/([^\s.!?।,:;])\s*[\r\n]+/g, "$1. ")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!cleaned) return "";
+
+  if (maxSentences > 0) {
+    const sentences = cleaned.match(/[^.!?।]+(?:[.!?।]+|$)/g);
+    if (sentences && sentences.length > maxSentences) {
+      cleaned = sentences.slice(0, maxSentences).join(" ").trim();
+    }
+  }
+
+  return cleaned;
 }

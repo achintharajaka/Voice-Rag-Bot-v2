@@ -28,7 +28,8 @@ Everything runs **100% locally on your own computer** (zero paid cloud API requi
 - [6. How to Use `Memory` (Upload Files, Databases, Notes & Glossaries)](#6-how-to-use-memory-upload-files-databases-notes--glossaries)
 - [7. How to Edit Settings (`.env` File & In-App Controls)](#7-how-to-edit-settings-env-file--in-app-controls)
 - [8. Optional: Running with Docker](#8-optional-running-with-docker)
-- [9. Troubleshooting for Everyday Users](#9-troubleshooting-for-everyday-users)
+- [9. Self-Hosted Telephony, LiveKit SIP & PBX Setup](#9-self-hosted-telephony-livekit-sip--pbx-setup)
+- [10. Troubleshooting for Everyday Users](#10-troubleshooting-for-everyday-users)
 
 ---
 
@@ -286,7 +287,35 @@ Then open **http://127.0.0.1:8080**.
 
 ---
 
-## 9. Troubleshooting for Everyday Users
+## 9. Self-Hosted Telephony, LiveKit SIP & PBX Setup
+
+Voice RAG Bot includes a swappable `VOICE_TRANSPORT` layer (**LiveKit Self-Hosted + SIP**, **Pipecat**, **Jambonz / FreeSWITCH**, and **Browser WebSocket**) so you can connect real phone lines and PBXs (Asterisk / FreePBX) with zero cloud dependency. Browser Studio (`/ws`) keeps working at all times alongside any SIP transport.
+
+### Step 1: Start Self-Hosted LiveKit, SIP Bridge & Redis
+```bash
+docker compose --profile telephony up -d redis livekit-server livekit-sip
+```
+This launches:
+- **Redis** (`6379`) for LiveKit SIP routing
+- **LiveKit Server** (`ws://127.0.0.1:7880`, configured in [config/livekit.yaml](config/livekit.yaml))
+- **LiveKit SIP Bridge** (`5060/udp+tcp`, RTP `10000-20000`, configured in [config/sip.yaml](config/sip.yaml))
+
+### Step 2: Configure PBX Connection in `Models -> Voice Transport & SIP / PBX`
+1. Open the **`Models`** tab and scroll to **Voice Transport & SIP / PBX**.
+2. Select **LiveKit (Self-Hosted) + SIP** (or **Pipecat** / **Jambonz / FreeSWITCH** / **Browser WebSocket**).
+3. Enter your **LiveKit URL** (`ws://127.0.0.1:7880`), **API Key/Secret** (`devkey` / `secret`), **PBX SIP Domain / Host** (e.g., `192.168.1.50`), **SIP Username/Password** (encrypted in SQLite with AES-256-GCM), and **Fallback Human Extension** (e.g., `100`).
+4. Click **`Test Connection`** to verify the **LiveKit**, **SIP Bridge**, and **PBX Registered** health badges, then click **`Save & Activate`**.
+
+### Step 3: Connect Asterisk / FreePBX (PJSIP Trunk Example)
+Create a PJSIP trunk in FreePBX or `/etc/asterisk/pjsip.conf` pointing to your LiveKit SIP host (`<YOUR_HOST_IP>:5060`), allowing codecs `opus`, `ulaw` (`PCMU` 8 kHz), and `alaw` (`PCMA` 8 kHz):
+- **SIP Server / Host:** IP address of the machine running `livekit-sip`
+- **SIP Port:** `5060` (UDP/TCP)
+- **Codecs:** `opus`, `ulaw`, `alaw` (automatically resampled to/from `16 kHz` for Silero VAD, Whisper.cpp, and Piper TTS)
+- **Call Control Hooks & MCP Tools:** During live calls, `sip_transfer_extension(extension, reason)`, `sip_hangup()`, and `sip_send_dtmf(digits)` are exposed over MCP and `/api/telephony/*` (pressing `0` on the phone keypad also transfers to `PBX_FALLBACK_EXTENSION`).
+
+---
+
+## 10. Troubleshooting for Everyday Users
 
 - **Microphone does not respond or asks repeatedly for permission:**
   - Make sure you opened **http://127.0.0.1:4173** (Chrome/Edge allow microphone access on `127.0.0.1` and `localhost`, whereas plain `http://192.168.x.x` may be blocked by browser security). Check the padlock/microphone icon next to the browser address bar.

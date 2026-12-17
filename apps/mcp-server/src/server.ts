@@ -360,6 +360,94 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
     }
   );
 
+  const forwardCallControl = async (
+    actionPath: "transfer" | "hangup" | "dtmf",
+    payload: Record<string, unknown>
+  ) => {
+    const baseUrl = process.env.ORCHESTRATOR_INTERNAL_URL?.trim();
+    if (!baseUrl) {
+      return {
+        ok: false,
+        action: actionPath,
+        detail: "ORCHESTRATOR_INTERNAL_URL is not configured for standalone MCP call control.",
+      };
+    }
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      const internalToken = process.env.ORCHESTRATOR_INTERNAL_TOKEN?.trim();
+      if (internalToken) headers["x-internal-token"] = internalToken;
+
+      const res = await fetch(`${baseUrl.replace(/\/$/, "")}/api/internal/telephony/${actionPath}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+      });
+      return await res.json();
+    } catch (err) {
+      return {
+        ok: false,
+        action: actionPath,
+        detail: err instanceof Error ? err.message : String(err),
+      };
+    }
+  };
+
+  // 18. sip_transfer_extension
+  server.registerTool(
+    "sip_transfer_extension",
+    {
+      title: "Transfer SIP Call to PBX Extension",
+      description:
+        "Performs a blind/attended transfer of the active SIP caller to a human agent extension on the PBX.",
+      inputSchema: {
+        extension: z.string().min(1).max(64),
+        reason: z.string().max(200).optional().default(""),
+        call_id: z.string().max(128).optional(),
+      },
+    },
+    async ({ extension, reason, call_id }) => {
+      const res = await forwardCallControl("transfer", {
+        extension,
+        reason,
+        callId: call_id,
+      });
+      return { content: [{ type: "text", text: JSON.stringify(res) }] };
+    }
+  );
+
+  // 19. sip_hangup
+  server.registerTool(
+    "sip_hangup",
+    {
+      title: "Hang Up Active SIP Call",
+      description: "Cleanly terminates the active SIP/telephony voice call.",
+      inputSchema: {
+        call_id: z.string().max(128).optional(),
+      },
+    },
+    async ({ call_id }) => {
+      const res = await forwardCallControl("hangup", { callId: call_id });
+      return { content: [{ type: "text", text: JSON.stringify(res) }] };
+    }
+  );
+
+  // 20. sip_send_dtmf
+  server.registerTool(
+    "sip_send_dtmf",
+    {
+      title: "Send SIP DTMF Digits",
+      description: "Sends keypad DTMF tones (0-9, *, #, A-D) over the active SIP call.",
+      inputSchema: {
+        digits: z.string().min(1).max(32),
+        call_id: z.string().max(128).optional(),
+      },
+    },
+    async ({ digits, call_id }) => {
+      const res = await forwardCallControl("dtmf", { digits, callId: call_id });
+      return { content: [{ type: "text", text: JSON.stringify(res) }] };
+    }
+  );
+
   // Resources
   server.registerResource(
     "openviking-glossaries",

@@ -3,7 +3,72 @@ import type {
   MemoryEngineId,
   MemoryEnginePreset,
   ProviderPreset,
+  VoiceTransportId,
+  VoiceTransportPreset,
 } from "./types.js";
+
+export const VOICE_TRANSPORT_CATALOG: Record<VoiceTransportId, VoiceTransportPreset> = {
+  livekit: {
+    id: "livekit",
+    label: "LiveKit (Self-Hosted) + SIP",
+    license: "Apache-2.0 Self-Hosted",
+    defaultUrl: "ws://127.0.0.1:7880",
+    tagline: "Self-hosted LiveKit SFU + SIP Bridge + Redis (Zero Cloud)",
+    description:
+      "Connects local livekit/livekit-server and livekit/sip containers or binaries for WebRTC media, SIP trunking (OPUS/PCMU/PCMA), DTMF, and PBX call transfers.",
+    features: [
+      "Self-hosted WebRTC SFU",
+      "SIP INVITE / REFER / DTMF",
+      "OPUS 48kHz & PCMU/PCMA 8kHz",
+    ],
+    supportsSip: true,
+  },
+  pipecat: {
+    id: "pipecat",
+    label: "Pipecat Voice Pipeline",
+    license: "BSD-2-Clause Self-Hosted",
+    defaultUrl: "ws://127.0.0.1:8765",
+    tagline: "Local Pipecat WebRTC / WebSocket Voice Bridge",
+    description:
+      "Streams bidirectional 16kHz PCM audio and interruption signals with a local open-source Pipecat voice pipeline server.",
+    features: [
+      "WebSocket / WebRTC audio bridge",
+      "Barge-in interrupt signaling",
+      "16kHz PCM streaming",
+    ],
+    supportsSip: true,
+  },
+  jambonz: {
+    id: "jambonz",
+    label: "Jambonz / FreeSWITCH",
+    license: "MIT / MPL-1.1 Open Telephony",
+    defaultUrl: "ws://127.0.0.1:3001",
+    tagline: "Jambonz WebSocket Listen or FreeSWITCH mod_audio_stream",
+    description:
+      "Bridges SIP/PSTN calls from self-hosted Jambonz or FreeSWITCH mod_audio_stream with L16/PCMU/PCMA resampling, transfer, hangup, and DTMF control.",
+    features: [
+      "Jambonz WS & mod_audio_stream",
+      "PCMU/PCMA 8kHz <-> 16kHz",
+      "SIP transfer & DTMF hooks",
+    ],
+    supportsSip: true,
+  },
+  browser_ws: {
+    id: "browser_ws",
+    label: "Browser WebSocket (Studio Fallback)",
+    license: "Built-In MIT Local",
+    defaultUrl: "ws://127.0.0.1:3456/ws",
+    tagline: "Direct Browser AudioWorklet WebSocket Transport",
+    description:
+      "Uses the built-in Fastify WebSocket endpoint directly from the web Studio UI with zero external media servers or SIP containers.",
+    features: [
+      "Zero extra daemons",
+      "Direct 16kHz AudioWorklet PCM",
+      "Instant local Studio mode",
+    ],
+    supportsSip: false,
+  },
+};
 
 export const MEMORY_ENGINE_CATALOG: Record<MemoryEngineId, MemoryEnginePreset> = {
   openviking: {

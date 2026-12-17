@@ -7,6 +7,7 @@ import {
   KeyRound,
   Lock,
   Mic,
+  PhoneCall,
   RefreshCw,
   ShieldCheck,
   Volume2,
@@ -15,13 +16,18 @@ import {
 import {
   MEMORY_ENGINE_CATALOG,
   PROVIDER_CATALOG,
+  VOICE_TRANSPORT_CATALOG,
   type AiProviderId,
   type LangCode,
   type MemoryEngineId,
   type MemoryEngineMode,
   type SubsystemHealth,
+  type TelephonyCodec,
   type UserRole,
   type VoiceGender,
+  type VoiceTransportHealth,
+  type VoiceTransportId,
+  type VoiceTransportPublicConfig,
 } from "@voice-rag/shared";
 import { LANG_OPTIONS, VOICE_PERSONA_LABELS } from "../lib/ui-types.js";
 import { SkeletonLines, SuccessCheck, TextSwap } from "./MotionPrimitives.js";
@@ -58,6 +64,20 @@ interface ModelsViewProps {
   onChangeMemoryUrl: (url: string) => void;
   onTestMemoryEngine: () => Promise<void>;
   onSaveMemoryEngine: () => Promise<void>;
+  voiceTransportConfig: VoiceTransportPublicConfig;
+  voiceTransportHealth: VoiceTransportHealth | null;
+  transportCheckMessage: string | null;
+  transportCheckOk: boolean;
+  testingTransport: boolean;
+  onChangeVoiceTransportConfig: (patch: Partial<VoiceTransportPublicConfig>) => void;
+  onTestVoiceTransport: (secrets?: {
+    livekitApiSecret?: string;
+    pbxSipPassword?: string;
+  }) => Promise<void>;
+  onSaveVoiceTransport: (secrets?: {
+    livekitApiSecret?: string;
+    pbxSipPassword?: string;
+  }) => Promise<void>;
   targetLang: LangCode;
   voiceGender: VoiceGender;
   ttsEnabled: boolean;
@@ -95,6 +115,14 @@ export function ModelsView({
   onChangeMemoryUrl,
   onTestMemoryEngine,
   onSaveMemoryEngine,
+  voiceTransportConfig,
+  voiceTransportHealth,
+  transportCheckMessage,
+  transportCheckOk,
+  testingTransport,
+  onChangeVoiceTransportConfig,
+  onTestVoiceTransport,
+  onSaveVoiceTransport,
   targetLang,
   voiceGender,
   ttsEnabled,
@@ -108,8 +136,13 @@ export function ModelsView({
 }: ModelsViewProps) {
   const [showKey, setShowKey] = useState(false);
   const [pendingKeyInput, setPendingKeyInput] = useState("");
+  const [showLivekitSecret, setShowLivekitSecret] = useState(false);
+  const [showPbxPassword, setShowPbxPassword] = useState(false);
+  const [pendingLivekitSecret, setPendingLivekitSecret] = useState("");
+  const [pendingPbxPassword, setPendingPbxPassword] = useState("");
   const selectedPreset = PROVIDER_CATALOG[aiProvider];
   const selectedMemPreset = MEMORY_ENGINE_CATALOG[memoryEngine];
+  const selectedTransportPreset = VOICE_TRANSPORT_CATALOG[voiceTransportConfig.transport];
   const currentHint = providerHints[aiProvider];
   const isSuperadmin = userRole === "superadmin";
 
@@ -120,6 +153,22 @@ export function ModelsView({
 
   const handleFetch = async () => {
     await onFetchModels(pendingKeyInput.trim() || undefined);
+  };
+
+  const handleSaveTransport = async () => {
+    await onSaveVoiceTransport({
+      livekitApiSecret: pendingLivekitSecret.trim() || undefined,
+      pbxSipPassword: pendingPbxPassword.trim() || undefined,
+    });
+    setPendingLivekitSecret("");
+    setPendingPbxPassword("");
+  };
+
+  const handleTestTransport = async () => {
+    await onTestVoiceTransport({
+      livekitApiSecret: pendingLivekitSecret.trim() || undefined,
+      pbxSipPassword: pendingPbxPassword.trim() || undefined,
+    });
   };
 
   return (
@@ -450,6 +499,349 @@ export function ModelsView({
               >
                 Activate Memory Engine
               </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Voice Transport & SIP / PBX Switcher (LiveKit | Pipecat | Jambonz | Browser WS) */}
+      <section className="m3-card">
+        <div className="card-header-row">
+          <div>
+            <h2 className="section-heading">
+              <PhoneCall size={16} style={{ verticalAlign: "middle", marginRight: 6 }} />
+              Voice Transport &amp; SIP / PBX
+            </h2>
+            <p className="section-caption">
+              Switch between Self-Hosted LiveKit + SIP, Pipecat, Jambonz/FreeSWITCH, or Browser
+              WebSocket. SIP passwords are encrypted in SQLite via AES-256-GCM.
+            </p>
+          </div>
+          <span className="m3-badge ok">{selectedTransportPreset.license}</span>
+        </div>
+
+        <div className="models-master-detail">
+          <div className="provider-list" role="listbox" aria-label="Voice Transports">
+            {(Object.keys(VOICE_TRANSPORT_CATALOG) as VoiceTransportId[]).map((id) => {
+              const t = VOICE_TRANSPORT_CATALOG[id];
+              const isSelected = voiceTransportConfig.transport === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className={`provider-list-item ${isSelected ? "selected" : ""}`}
+                  onClick={() => onChangeVoiceTransportConfig({ transport: id })}
+                >
+                  <div>
+                    <div className="provider-list-title">{t.label}</div>
+                    <div className="provider-list-sub">{t.tagline}</div>
+                  </div>
+                  <span className={`m3-badge ${isSelected ? "active-pill" : ""}`}>
+                    {isSelected ? "Active" : t.supportsSip ? "SIP" : "Studio"}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="m3-section-block" style={{ padding: "18px 20px", gap: 14 }}>
+            <div className="card-header-row">
+              <div>
+                <h3 style={{ margin: 0, fontSize: "1.02rem" }}>{selectedTransportPreset.label}</h3>
+                <p className="section-caption">{selectedTransportPreset.description}</p>
+              </div>
+              <div className="chips-row">
+                <span
+                  className={`m3-badge ${voiceTransportHealth?.livekit.ok ? "ok" : ""}`}
+                  title={voiceTransportHealth?.livekit.detail}
+                >
+                  LiveKit {voiceTransportHealth?.livekit.ok ? "Connected" : "Offline"}
+                </span>
+                <span
+                  className={`m3-badge ${voiceTransportHealth?.sipBridge.ok ? "ok" : ""}`}
+                  title={voiceTransportHealth?.sipBridge.detail}
+                >
+                  SIP Bridge {voiceTransportHealth?.sipBridge.ok ? "Ready" : "Offline"}
+                </span>
+                <span
+                  className={`m3-badge ${voiceTransportHealth?.pbxRegistered.ok ? "ok" : ""}`}
+                  title={voiceTransportHealth?.pbxRegistered.detail}
+                >
+                  PBX Registered {voiceTransportHealth?.pbxRegistered.ok ? "Yes" : "No"}
+                </span>
+              </div>
+            </div>
+
+            <div className="two-col-fields">
+              <div className="m3-field">
+                <label>Active Transport Engine</label>
+                <select
+                  className="m3-select"
+                  disabled={!isSuperadmin}
+                  value={voiceTransportConfig.transport}
+                  onChange={(e) =>
+                    onChangeVoiceTransportConfig({
+                      transport: e.target.value as VoiceTransportId,
+                    })
+                  }
+                >
+                  <option value="livekit">LiveKit (Self-Hosted) + SIP</option>
+                  <option value="pipecat">Pipecat Voice Pipeline</option>
+                  <option value="jambonz">Jambonz / FreeSWITCH</option>
+                  <option value="browser_ws">Browser WebSocket (Studio)</option>
+                </select>
+              </div>
+
+              <div className="m3-field">
+                <label>Preferred Call Audio Codec</label>
+                <select
+                  className="m3-select"
+                  disabled={!isSuperadmin}
+                  value={voiceTransportConfig.codecPreference}
+                  onChange={(e) =>
+                    onChangeVoiceTransportConfig({
+                      codecPreference: e.target.value as TelephonyCodec,
+                    })
+                  }
+                >
+                  <option value="opus">Opus 48 kHz (WebRTC &amp; SIP Broadband)</option>
+                  <option value="pcmu">G.711 PCMU 8 kHz (PSTN / Asterisk u-law)</option>
+                  <option value="pcma">G.711 PCMA 8 kHz (PSTN / FreePBX A-law)</option>
+                  <option value="pcm16">Linear PCM 16 kHz</option>
+                </select>
+              </div>
+            </div>
+
+            {voiceTransportConfig.transport === "livekit" && (
+              <>
+                <div className="three-col-fields">
+                  <div className="m3-field">
+                    <label>LiveKit Server URL</label>
+                    <input
+                      className="m3-input"
+                      disabled={!isSuperadmin}
+                      value={voiceTransportConfig.livekitUrl}
+                      onChange={(e) =>
+                        onChangeVoiceTransportConfig({ livekitUrl: e.target.value })
+                      }
+                      placeholder="ws://127.0.0.1:7880"
+                    />
+                  </div>
+                  <div className="m3-field">
+                    <label>LiveKit API Key</label>
+                    <input
+                      className="m3-input"
+                      disabled={!isSuperadmin}
+                      value={voiceTransportConfig.livekitApiKey}
+                      onChange={(e) =>
+                        onChangeVoiceTransportConfig({ livekitApiKey: e.target.value })
+                      }
+                      placeholder="devkey"
+                    />
+                  </div>
+                  <div className="m3-field">
+                    <label>
+                      {voiceTransportConfig.hasLivekitSecret
+                        ? `LiveKit API Secret (${voiceTransportConfig.livekitSecretHint})`
+                        : "LiveKit API Secret"}
+                    </label>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <input
+                        type={showLivekitSecret ? "text" : "password"}
+                        className="m3-input"
+                        disabled={!isSuperadmin}
+                        value={pendingLivekitSecret}
+                        onChange={(e) => setPendingLivekitSecret(e.target.value)}
+                        placeholder={
+                          voiceTransportConfig.hasLivekitSecret
+                            ? "Encrypted; enter new secret to replace"
+                            : "secret"
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="m3-btn m3-icon-btn"
+                        onClick={() => setShowLivekitSecret((v) => !v)}
+                        aria-label={showLivekitSecret ? "Hide LiveKit secret" : "Show LiveKit secret"}
+                      >
+                        <span key={String(showLivekitSecret)} className="icon-swap">
+                          {showLivekitSecret ? <EyeOff size={15} /> : <Eye size={15} />}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {voiceTransportConfig.transport === "pipecat" && (
+              <div className="m3-field">
+                <label>Pipecat WebSocket / WebRTC URL</label>
+                <input
+                  className="m3-input"
+                  disabled={!isSuperadmin}
+                  value={voiceTransportConfig.pipecatUrl}
+                  onChange={(e) =>
+                    onChangeVoiceTransportConfig({ pipecatUrl: e.target.value })
+                  }
+                  placeholder="ws://127.0.0.1:8765"
+                />
+              </div>
+            )}
+
+            {voiceTransportConfig.transport === "jambonz" && (
+              <div className="m3-field">
+                <label>Jambonz / FreeSWITCH WebSocket URL</label>
+                <input
+                  className="m3-input"
+                  disabled={!isSuperadmin}
+                  value={voiceTransportConfig.jambonzWsUrl}
+                  onChange={(e) =>
+                    onChangeVoiceTransportConfig({ jambonzWsUrl: e.target.value })
+                  }
+                  placeholder="ws://127.0.0.1:3001"
+                />
+              </div>
+            )}
+
+            {voiceTransportConfig.transport !== "browser_ws" && (
+              <div className="three-col-fields">
+                <div className="m3-field">
+                  <label>PBX SIP Domain / Host</label>
+                  <input
+                    className="m3-input"
+                    disabled={!isSuperadmin}
+                    value={voiceTransportConfig.pbxSipDomain}
+                    onChange={(e) =>
+                      onChangeVoiceTransportConfig({ pbxSipDomain: e.target.value })
+                    }
+                    placeholder="pbx.local or 192.168.1.50"
+                  />
+                </div>
+                <div className="m3-field">
+                  <label>PBX SIP Username</label>
+                  <input
+                    className="m3-input"
+                    disabled={!isSuperadmin}
+                    value={voiceTransportConfig.pbxSipUsername}
+                    onChange={(e) =>
+                      onChangeVoiceTransportConfig({ pbxSipUsername: e.target.value })
+                    }
+                    placeholder="voicerag-trunk"
+                  />
+                </div>
+                <div className="m3-field">
+                  <label>
+                    <KeyRound size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />
+                    {voiceTransportConfig.hasPbxPassword
+                      ? `SIP Password (${voiceTransportConfig.pbxPasswordHint})`
+                      : "PBX SIP Password"}
+                  </label>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <input
+                      type={showPbxPassword ? "text" : "password"}
+                      className="m3-input"
+                      disabled={!isSuperadmin}
+                      value={pendingPbxPassword}
+                      onChange={(e) => setPendingPbxPassword(e.target.value)}
+                      placeholder={
+                        voiceTransportConfig.hasPbxPassword
+                          ? "Encrypted in SQLite; enter new to replace"
+                          : "PBX SIP secret"
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="m3-btn m3-icon-btn"
+                      onClick={() => setShowPbxPassword((v) => !v)}
+                      aria-label={showPbxPassword ? "Hide SIP password" : "Show SIP password"}
+                    >
+                      <span key={String(showPbxPassword)} className="icon-swap">
+                        {showPbxPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {voiceTransportConfig.transport !== "browser_ws" && (
+              <div className="three-col-fields">
+                <div className="m3-field">
+                  <label>Fallback Human Extension</label>
+                  <input
+                    className="m3-input"
+                    disabled={!isSuperadmin}
+                    value={voiceTransportConfig.pbxFallbackExtension}
+                    onChange={(e) =>
+                      onChangeVoiceTransportConfig({
+                        pbxFallbackExtension: e.target.value,
+                      })
+                    }
+                    placeholder="100"
+                  />
+                </div>
+                <div className="m3-field">
+                  <label>SIP Signaling Port</label>
+                  <input
+                    type="number"
+                    className="m3-input"
+                    disabled={!isSuperadmin}
+                    value={voiceTransportConfig.sipPort}
+                    onChange={(e) =>
+                      onChangeVoiceTransportConfig({
+                        sipPort: Number(e.target.value) || 5060,
+                      })
+                    }
+                    placeholder="5060"
+                  />
+                </div>
+                <div className="m3-field">
+                  <label>RTP Media Port Range</label>
+                  <input
+                    className="m3-input"
+                    disabled={!isSuperadmin}
+                    value={voiceTransportConfig.sipRtpPortRange}
+                    onChange={(e) =>
+                      onChangeVoiceTransportConfig({ sipRtpPortRange: e.target.value })
+                    }
+                    placeholder="10000-20000"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="card-header-row" style={{ marginTop: 4 }}>
+              <div>
+                {transportCheckMessage ? (
+                  <span className={`m3-badge ${transportCheckOk ? "ok" : "primary"}`}>
+                    {transportCheckOk && <SuccessCheck size={15} />}
+                    {transportCheckMessage}
+                  </span>
+                ) : (
+                  <span className="section-caption">
+                    Browser Studio `/ws` stays active alongside any SIP transport you enable.
+                  </span>
+                )}
+              </div>
+              <div className="chips-row">
+                <button
+                  type="button"
+                  className="m3-btn tonal"
+                  disabled={!isSuperadmin || testingTransport}
+                  onClick={() => void handleTestTransport()}
+                >
+                  <RefreshCw size={14} /> {testingTransport ? "Testing" : "Test Connection"}
+                </button>
+                <button
+                  type="button"
+                  className="m3-btn filled"
+                  disabled={!isSuperadmin}
+                  onClick={() => void handleSaveTransport()}
+                >
+                  Save &amp; Activate
+                </button>
+              </div>
             </div>
           </div>
         </div>

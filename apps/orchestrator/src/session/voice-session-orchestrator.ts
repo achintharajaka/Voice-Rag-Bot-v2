@@ -5,6 +5,7 @@ import {
   detectScript,
   encodeTtsAudioFrame,
   resolveTurnTargetLanguage,
+  sanitizeVoiceOnlyText,
   type AiRuntimeConfig,
   type ChannelMode,
   type DialectHint,
@@ -16,6 +17,7 @@ import {
   type ServerControlEvent,
   type UserRole,
   type VoiceGender,
+  type VoiceTransportHealth,
 } from "@voice-rag/shared";
 import type { OrchestratorConfig } from "../config.js";
 import type { AsrEngine } from "../asr/asr-engine.js";
@@ -25,6 +27,7 @@ import type { LlmRefinementEngine, RefinementStats } from "../llm/refinement-str
 import { createClauseChunkerTransform } from "../streaming/clause-chunker.js";
 import type { DualTtsEngine } from "../tts/tts-engine.js";
 import type { LocalPersistenceStore } from "../storage/local-store.js";
+import type { TelephonySessionSink } from "../transport/types.js";
 import { VoiceActivityDetector } from "../vad/silero-vad.js";
 
 export interface OrchestratorDeps {
@@ -37,6 +40,12 @@ export interface OrchestratorDeps {
   localStore?: LocalPersistenceStore;
   userId?: string;
   userRole?: UserRole;
+  voiceOnlyTelephony?: boolean;
+  getTransportHealth?: () => Promise<VoiceTransportHealth>;
+}
+
+function isTelephonySink(target: WebSocket | TelephonySessionSink): target is TelephonySessionSink {
+  return "isTelephony" in target && target.isTelephony === true;
 }
 
 export class VoiceSessionOrchestrator {
@@ -53,6 +62,9 @@ export class VoiceSessionOrchestrator {
   private autoLearnEnabled = true;
   private aiConfigOverride: AiRuntimeConfig | undefined;
 
+  private readonly ws: WebSocket | null;
+  private readonly telephonySink: TelephonySessionSink | null;
+  private readonly isTelephony: boolean;
   private readonly vad: VoiceActivityDetector;
   private activeTurnAbort: AbortController | null = null;
   private activeTurnId: string | null = null;
@@ -64,9 +76,24 @@ export class VoiceSessionOrchestrator {
   private readonly learnedSignatures = new Set<string>();
 
   constructor(
-    private readonly ws: WebSocket,
+    wsOrSink: WebSocket | TelephonySessionSink,
     private readonly deps: OrchestratorDeps
   ) {
+    if (isTelephonySink(wsOrSink)) {
+      this.ws = null;
+      this.telephonySink = wsOrSink;
+      this.isTelephony = true;
+      this.sessionId = wsOrSink.sessionId;
+      this.interactionMode = "conversation";
+      this.channelMode = "auto";
+      this.replyLangMode = "auto";
+      this.ttsEnabled = true;
+    } else {
+      this.ws = wsOrSink;
+      this.telephonySink = null;
+      this.isTelephony = Boolean(deps.voiceOnlyTelephony);
+    }
+
     this.vad = new VoiceActivityDetector(
       deps.config.vadModelPath,
       deps.config.vadThreshold,
@@ -112,11 +139,14 @@ export class VoiceSessionOrchestrator {
   }
 
   async sendSystemStatus(): Promise<void> {
-    const [asrStatus, llmStatus, memStatus] = await Promise.all([
+    const [asrStatus, llmStatus, memStatus, transportHealth] = await Promise.all([
       this.deps.asr.refreshHealth(),
       this.deps.llm.refreshHealth(),
       typeof this.deps.mcp.getMemoryEngineStatus === "function"
         ? this.deps.mcp.getMemoryEngineStatus().catch(() => null)
+        : Promise.resolve(null),
+      this.deps.getTransportHealth
+        ? this.deps.getTransportHealth().catch(() => null)
         : Promise.resolve(null),
     ]);
     const ttsStatus = this.deps.tts.getStatus();
@@ -139,6 +169,10 @@ export class VoiceSessionOrchestrator {
         memoryEngine: memStatus?.engine ?? "openviking",
         memoryEngineMode: memStatus?.mode ?? "embedded",
         memoryExternalOk: memStatus?.externalConnected ?? true,
+        voiceTransport: transportHealth?.transport,
+        voiceTransportOk: transportHealth?.connected,
+        sipBridgeOk: transportHealth?.sipBridge.ok,
+        pbxRegistered: transportHealth?.pbxRegistered.ok,
       },
       timestamp: Date.now(),
     });
@@ -296,6 +330,15 @@ export class VoiceSessionOrchestrator {
     this.vad.reset();
   }
 
+  pushTelephonyAudio(samples16k: Float32Array): void {
+    if (samples16k.length === 0) return;
+    this.vad.pushFloat32Samples(samples16k);
+  }
+
+  flushTelephonyAudio(): void {
+    this.vad.flush();
+  }
+
   private interruptActiveTurn(reason: "barge_in" | "reset"): void {
     this.turnEpoch++;
     const interruptedTurnId = this.activeTurnId ?? undefined;
@@ -305,6 +348,9 @@ export class VoiceSessionOrchestrator {
     }
     this.activeTurnId = null;
     this.ttsPlaybackActive = false;
+    if (this.telephonySink) {
+      void this.telephonySink.onInterrupt(reason);
+    }
     this.sendJson({
       type: "interrupt_playback",
       reason,
@@ -431,6 +477,7 @@ export class VoiceSessionOrchestrator {
               context: mcpOutcome.context,
               signal,
               aiConfigOverride: this.aiConfigOverride,
+              voiceOnlyTelephony: this.isTelephony,
               offlineTranslateFn: async (txt, sLang, tLang) => {
                 const res = await this.deps.nmt.translate(txt, sLang, tLang);
                 return res.draftText;
@@ -449,6 +496,7 @@ export class VoiceSessionOrchestrator {
               context: mcpOutcome.context,
               signal,
               aiConfigOverride: this.aiConfigOverride,
+              voiceOnlyTelephony: this.isTelephony,
             },
             mcpOutcome.timedOut
           );
@@ -504,6 +552,7 @@ export class VoiceSessionOrchestrator {
       })();
 
       let ttsFirstChunkMs = 0;
+      let telephonySentencesSpoken = 0;
       this.ttsPlaybackActive = this.ttsEnabled;
 
       try {
@@ -512,9 +561,22 @@ export class VoiceSessionOrchestrator {
           if (done || signal.aborted || params.epoch !== this.turnEpoch) break;
           if (!clause || !this.ttsEnabled) continue;
 
+          let spokenClause = clause;
+          if (this.isTelephony) {
+            if (telephonySentencesSpoken >= 3) continue;
+            const remaining = 3 - telephonySentencesSpoken;
+            spokenClause = sanitizeVoiceOnlyText(clause, remaining);
+            if (!spokenClause) continue;
+            const sentenceCount = Math.max(
+              1,
+              (spokenClause.match(/[.!?।]+/g) ?? []).length
+            );
+            telephonySentencesSpoken += sentenceCount;
+          }
+
           const ttsStart = performance.now();
           const sent = await this.synthesizeClauseAndSend(
-            clause,
+            spokenClause,
             params.tgtLang,
             this.voiceGender,
             signal
@@ -533,8 +595,11 @@ export class VoiceSessionOrchestrator {
 
       if (signal.aborted || params.epoch !== this.turnEpoch) return;
 
-      const finalTargetText =
+      const rawFinalText =
         llmStats.fullText || accumulated.trim() || nmtOutcome.draftText;
+      const finalTargetText = this.isTelephony
+        ? sanitizeVoiceOnlyText(rawFinalText, 3)
+        : rawFinalText;
 
       this.sendJson({
         type: "transcript_target_delta",
@@ -640,8 +705,14 @@ export class VoiceSessionOrchestrator {
     signal: AbortSignal
   ): Promise<boolean> {
     if (!clause || signal.aborted) return false;
-    const audio = await this.deps.tts.synthesize(clause, lang, signal, gender);
+    const textToSpeak = this.isTelephony ? sanitizeVoiceOnlyText(clause, 3) : clause;
+    if (!textToSpeak) return false;
+    const audio = await this.deps.tts.synthesize(textToSpeak, lang, signal, gender);
     if (signal.aborted || !audio || audio.samples.length === 0) return false;
+    if (this.telephonySink) {
+      await this.telephonySink.onTtsAudio(audio.samples, audio.sampleRate);
+      return true;
+    }
     const frame = encodeTtsAudioFrame(this.audioSeq++, audio.sampleRate, audio.samples);
     this.sendBinary(frame);
     return true;
@@ -741,13 +812,13 @@ export class VoiceSessionOrchestrator {
   }
 
   private sendJson(event: ServerControlEvent): void {
-    if (this.ws.readyState === 1) {
+    if (this.ws && this.ws.readyState === 1) {
       this.ws.send(JSON.stringify(event));
     }
   }
 
   private sendBinary(bytes: Uint8Array): void {
-    if (this.ws.readyState === 1) {
+    if (this.ws && this.ws.readyState === 1) {
       this.ws.send(bytes, { binary: true });
     }
   }

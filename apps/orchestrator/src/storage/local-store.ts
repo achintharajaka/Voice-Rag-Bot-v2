@@ -15,8 +15,12 @@ import type {
   MemoryEngineRuntimeConfig,
   MemoryRecord,
   SavedConversationTurn,
+  TelephonyCodec,
   UserPreferences,
   UserRole,
+  VoiceTransportId,
+  VoiceTransportPublicConfig,
+  VoiceTransportRuntimeConfig,
 } from "@voice-rag/shared";
 
 export class AuthHttpError extends Error {
@@ -272,6 +276,30 @@ export class LocalPersistenceStore {
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         sort_order INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS voice_transport_config (
+        id TEXT PRIMARY KEY,
+        transport TEXT NOT NULL,
+        livekit_url TEXT NOT NULL,
+        livekit_api_key TEXT NOT NULL,
+        livekit_secret_enc TEXT NOT NULL DEFAULT '',
+        livekit_secret_iv TEXT NOT NULL DEFAULT '',
+        livekit_secret_tag TEXT NOT NULL DEFAULT '',
+        livekit_secret_hint TEXT NOT NULL DEFAULT '',
+        sip_port INTEGER NOT NULL DEFAULT 5060,
+        sip_rtp_port_range TEXT NOT NULL DEFAULT '10000-20000',
+        pbx_sip_domain TEXT NOT NULL DEFAULT '',
+        pbx_sip_username TEXT NOT NULL DEFAULT '',
+        pbx_password_enc TEXT NOT NULL DEFAULT '',
+        pbx_password_iv TEXT NOT NULL DEFAULT '',
+        pbx_password_tag TEXT NOT NULL DEFAULT '',
+        pbx_password_hint TEXT NOT NULL DEFAULT '',
+        pbx_fallback_extension TEXT NOT NULL DEFAULT '100',
+        pipecat_url TEXT NOT NULL,
+        jambonz_ws_url TEXT NOT NULL,
+        codec_preference TEXT NOT NULL DEFAULT 'opus',
+        updated_at INTEGER NOT NULL
       );
     `);
 
@@ -1048,6 +1076,204 @@ export class LocalPersistenceStore {
       .prepare("SELECT value FROM app_meta WHERE key = 'memory_engine_config'")
       .get() as { value: string } | undefined;
     return safeJsonParse<MemoryEngineRuntimeConfig | null>(row?.value, null);
+  }
+
+  saveVoiceTransportConfig(
+    input: Partial<VoiceTransportRuntimeConfig>,
+    defaults: VoiceTransportRuntimeConfig
+  ): { runtime: VoiceTransportRuntimeConfig; pub: VoiceTransportPublicConfig } {
+    const existing = this.db
+      .prepare("SELECT * FROM voice_transport_config WHERE id = 'default'")
+      .get() as
+      | {
+          transport: VoiceTransportId;
+          livekit_url: string;
+          livekit_api_key: string;
+          livekit_secret_enc: string;
+          livekit_secret_iv: string;
+          livekit_secret_tag: string;
+          livekit_secret_hint: string;
+          sip_port: number;
+          sip_rtp_port_range: string;
+          pbx_sip_domain: string;
+          pbx_sip_username: string;
+          pbx_password_enc: string;
+          pbx_password_iv: string;
+          pbx_password_tag: string;
+          pbx_password_hint: string;
+          pbx_fallback_extension: string;
+          pipecat_url: string;
+          jambonz_ws_url: string;
+          codec_preference: TelephonyCodec;
+        }
+      | undefined;
+
+    let lkEnc = existing?.livekit_secret_enc ?? "";
+    let lkIv = existing?.livekit_secret_iv ?? "";
+    let lkTag = existing?.livekit_secret_tag ?? "";
+    let lkHint = existing?.livekit_secret_hint ?? "";
+    if (input.livekitApiSecret !== undefined && input.livekitApiSecret.trim().length > 0) {
+      const clean = input.livekitApiSecret.trim();
+      const enc = this.encryptSecret(clean);
+      lkEnc = enc.encryptedKey;
+      lkIv = enc.iv;
+      lkTag = enc.authTag;
+      lkHint = maskSecretHint(clean);
+    }
+
+    let pbxEnc = existing?.pbx_password_enc ?? "";
+    let pbxIv = existing?.pbx_password_iv ?? "";
+    let pbxTag = existing?.pbx_password_tag ?? "";
+    let pbxHint = existing?.pbx_password_hint ?? "";
+    if (input.pbxSipPassword !== undefined && input.pbxSipPassword.trim().length > 0) {
+      const clean = input.pbxSipPassword.trim();
+      const enc = this.encryptSecret(clean);
+      pbxEnc = enc.encryptedKey;
+      pbxIv = enc.iv;
+      pbxTag = enc.authTag;
+      pbxHint = maskSecretHint(clean);
+    }
+
+    const transport = input.transport ?? existing?.transport ?? defaults.transport;
+    const livekitUrl =
+      input.livekitUrl?.trim() || existing?.livekit_url || defaults.livekitUrl;
+    const livekitApiKey =
+      input.livekitApiKey?.trim() || existing?.livekit_api_key || defaults.livekitApiKey;
+    const sipPort = input.sipPort ?? existing?.sip_port ?? defaults.sipPort;
+    const sipRtpPortRange =
+      input.sipRtpPortRange?.trim() ||
+      existing?.sip_rtp_port_range ||
+      defaults.sipRtpPortRange;
+    const pbxSipDomain =
+      input.pbxSipDomain !== undefined
+        ? input.pbxSipDomain.trim()
+        : existing?.pbx_sip_domain ?? defaults.pbxSipDomain;
+    const pbxSipUsername =
+      input.pbxSipUsername !== undefined
+        ? input.pbxSipUsername.trim()
+        : existing?.pbx_sip_username ?? defaults.pbxSipUsername;
+    const pbxFallbackExtension =
+      input.pbxFallbackExtension?.trim() ||
+      existing?.pbx_fallback_extension ||
+      defaults.pbxFallbackExtension;
+    const pipecatUrl =
+      input.pipecatUrl?.trim() || existing?.pipecat_url || defaults.pipecatUrl;
+    const jambonzWsUrl =
+      input.jambonzWsUrl?.trim() || existing?.jambonz_ws_url || defaults.jambonzWsUrl;
+    const codecPreference: TelephonyCodec =
+      input.codecPreference ?? existing?.codec_preference ?? defaults.codecPreference ?? "opus";
+
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO voice_transport_config (
+          id, transport, livekit_url, livekit_api_key,
+          livekit_secret_enc, livekit_secret_iv, livekit_secret_tag, livekit_secret_hint,
+          sip_port, sip_rtp_port_range, pbx_sip_domain, pbx_sip_username,
+          pbx_password_enc, pbx_password_iv, pbx_password_tag, pbx_password_hint,
+          pbx_fallback_extension, pipecat_url, jambonz_ws_url, codec_preference, updated_at
+        ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        transport,
+        livekitUrl,
+        livekitApiKey,
+        lkEnc,
+        lkIv,
+        lkTag,
+        lkHint,
+        sipPort,
+        sipRtpPortRange,
+        pbxSipDomain,
+        pbxSipUsername,
+        pbxEnc,
+        pbxIv,
+        pbxTag,
+        pbxHint,
+        pbxFallbackExtension,
+        pipecatUrl,
+        jambonzWsUrl,
+        codecPreference,
+        Date.now()
+      );
+
+    return this.getVoiceTransportConfig(defaults);
+  }
+
+  getVoiceTransportConfig(defaults: VoiceTransportRuntimeConfig): {
+    runtime: VoiceTransportRuntimeConfig;
+    pub: VoiceTransportPublicConfig;
+  } {
+    const row = this.db
+      .prepare("SELECT * FROM voice_transport_config WHERE id = 'default'")
+      .get() as
+      | {
+          transport: VoiceTransportId;
+          livekit_url: string;
+          livekit_api_key: string;
+          livekit_secret_enc: string;
+          livekit_secret_iv: string;
+          livekit_secret_tag: string;
+          livekit_secret_hint: string;
+          sip_port: number;
+          sip_rtp_port_range: string;
+          pbx_sip_domain: string;
+          pbx_sip_username: string;
+          pbx_password_enc: string;
+          pbx_password_iv: string;
+          pbx_password_tag: string;
+          pbx_password_hint: string;
+          pbx_fallback_extension: string;
+          pipecat_url: string;
+          jambonz_ws_url: string;
+          codec_preference: TelephonyCodec;
+        }
+      | undefined;
+
+    const decryptedLkSecret = row?.livekit_secret_enc
+      ? this.decryptSecret(row.livekit_secret_enc, row.livekit_secret_iv, row.livekit_secret_tag)
+      : undefined;
+    const decryptedPbxPassword = row?.pbx_password_enc
+      ? this.decryptSecret(row.pbx_password_enc, row.pbx_password_iv, row.pbx_password_tag)
+      : undefined;
+
+    const effectiveLkSecret = decryptedLkSecret ?? defaults.livekitApiSecret ?? "";
+    const effectivePbxPassword = decryptedPbxPassword ?? defaults.pbxSipPassword ?? "";
+
+    const runtime: VoiceTransportRuntimeConfig = {
+      transport: row?.transport ?? defaults.transport,
+      livekitUrl: row?.livekit_url ?? defaults.livekitUrl,
+      livekitApiKey: row?.livekit_api_key ?? defaults.livekitApiKey,
+      livekitApiSecret: effectiveLkSecret,
+      sipPort: row?.sip_port ?? defaults.sipPort,
+      sipRtpPortRange: row?.sip_rtp_port_range ?? defaults.sipRtpPortRange,
+      pbxSipDomain: row?.pbx_sip_domain ?? defaults.pbxSipDomain,
+      pbxSipUsername: row?.pbx_sip_username ?? defaults.pbxSipUsername,
+      pbxSipPassword: effectivePbxPassword,
+      pbxFallbackExtension: row?.pbx_fallback_extension ?? defaults.pbxFallbackExtension,
+      pipecatUrl: row?.pipecat_url ?? defaults.pipecatUrl,
+      jambonzWsUrl: row?.jambonz_ws_url ?? defaults.jambonzWsUrl,
+      codecPreference: row?.codec_preference ?? defaults.codecPreference ?? "opus",
+    };
+
+    const pub: VoiceTransportPublicConfig = {
+      transport: runtime.transport,
+      livekitUrl: runtime.livekitUrl,
+      livekitApiKey: runtime.livekitApiKey,
+      hasLivekitSecret: Boolean(effectiveLkSecret),
+      livekitSecretHint: row?.livekit_secret_hint || (effectiveLkSecret ? maskSecretHint(effectiveLkSecret) : ""),
+      sipPort: runtime.sipPort,
+      sipRtpPortRange: runtime.sipRtpPortRange,
+      pbxSipDomain: runtime.pbxSipDomain,
+      pbxSipUsername: runtime.pbxSipUsername,
+      hasPbxPassword: Boolean(effectivePbxPassword),
+      pbxPasswordHint: row?.pbx_password_hint || (effectivePbxPassword ? maskSecretHint(effectivePbxPassword) : ""),
+      pbxFallbackExtension: runtime.pbxFallbackExtension,
+      pipecatUrl: runtime.pipecatUrl,
+      jambonzWsUrl: runtime.jambonzWsUrl,
+      codecPreference: runtime.codecPreference ?? "opus",
+    };
+
+    return { runtime, pub };
   }
 
   close(): void {

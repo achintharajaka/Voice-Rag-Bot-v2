@@ -11,7 +11,10 @@ import {
   MEMORY_ENGINE_CATALOG,
   MemoryEngineIdSchema,
   MemoryEngineRuntimeConfigSchema,
+  VOICE_TRANSPORT_CATALOG,
+  VoiceTransportConfigSchema,
   type AuthUser,
+  type TelephonyCodec,
 } from "@voice-rag/shared";
 import { z, ZodError } from "zod";
 import { loadOrchestratorConfig } from "./config.js";
@@ -25,6 +28,7 @@ import {
   LocalPersistenceStore,
 } from "./storage/local-store.js";
 import { VoiceSessionOrchestrator } from "./session/voice-session-orchestrator.js";
+import { VoiceTransportManager } from "./transport/transport-manager.js";
 
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -91,6 +95,34 @@ const TestMemoryConnectionBodySchema = z
   .object({
     engine: MemoryEngineIdSchema.optional(),
     externalUrl: z.string().max(400).optional(),
+  })
+  .strict();
+
+const SipTransferBodySchema = z
+  .object({
+    callId: z.string().max(128).optional(),
+    extension: z.string().min(1).max(64),
+    reason: z.string().max(200).optional(),
+  })
+  .strict();
+
+const SipHangupBodySchema = z
+  .object({
+    callId: z.string().max(128).optional(),
+  })
+  .strict();
+
+const SipDtmfBodySchema = z
+  .object({
+    callId: z.string().max(128).optional(),
+    digits: z.string().min(1).max(32),
+  })
+  .strict();
+
+const SipDialBodySchema = z
+  .object({
+    toNumber: z.string().min(1).max(64),
+    roomName: z.string().max(128).optional(),
   })
   .strict();
 
@@ -165,7 +197,14 @@ async function main(): Promise<void> {
     ...storedEncryptedKeys,
   };
 
-  const mcp = new OpenVikingMcpClient(config.mcpServerEntry, config.mcpHttpUrl);
+  const internalBridgeToken =
+    process.env.ORCHESTRATOR_INTERNAL_TOKEN?.trim() ||
+    crypto.randomBytes(24).toString("hex");
+
+  const mcp = new OpenVikingMcpClient(config.mcpServerEntry, config.mcpHttpUrl, {
+    internalUrl: `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${config.port}`,
+    internalToken: internalBridgeToken,
+  });
   const nmt = new NllbTranslator(
     config.nllbModel,
     config.nllbDtype,
@@ -195,6 +234,17 @@ async function main(): Promise<void> {
   if (savedMemConfig) {
     await mcp.setMemoryEngine(savedMemConfig);
   }
+  const initialTransport = localStore.getVoiceTransportConfig(config.voiceTransport!);
+  const transportManager = new VoiceTransportManager(initialTransport.runtime, {
+    config,
+    asr,
+    mcp,
+    nmt,
+    llm,
+    tts,
+    localStore,
+  });
+  void transportManager.start();
   void nmt.init();
   void tts.init();
 
@@ -262,10 +312,11 @@ async function main(): Promise<void> {
 
   // Public Health Endpoint
   app.get("/health", async () => {
-    const [asrStatus, llmStatus, memStatus] = await Promise.all([
+    const [asrStatus, llmStatus, memStatus, transportHealth] = await Promise.all([
       asr.refreshHealth(),
       llm.refreshHealth(),
       mcp.getMemoryEngineStatus(),
+      transportManager.healthCheck().catch(() => null),
     ]);
     const ttsStatus = tts.getStatus();
     const publicAi = llm.getPublicSettings();
@@ -287,6 +338,10 @@ async function main(): Promise<void> {
         memoryEngine: memStatus.engine,
         memoryEngineMode: memStatus.mode,
         memoryExternalOk: memStatus.externalConnected,
+        voiceTransport: transportHealth?.transport ?? transportManager.getActiveConfig().transport,
+        voiceTransportOk: transportHealth?.connected ?? false,
+        sipBridgeOk: transportHealth?.sipBridge.ok ?? false,
+        pbxRegistered: transportHealth?.pbxRegistered.ok ?? false,
       },
       auth: {
         googleOAuthEnabled: localStore.isGoogleOAuthEnabled,
@@ -555,6 +610,165 @@ async function main(): Promise<void> {
   });
 
   // =========================================================================
+  // Swappable Voice Transport & SIP / PBX Configuration (Superadmin Write)
+  // =========================================================================
+  app.get("/api/voice-transport", async (request) => {
+    requireAuth(request);
+    const { pub } = localStore.getVoiceTransportConfig(config.voiceTransport!);
+    const health = await transportManager.healthCheck();
+    return {
+      config: pub,
+      health,
+      catalog: VOICE_TRANSPORT_CATALOG,
+    };
+  });
+
+  app.post("/api/voice-transport/config", async (request) => {
+    requireSuperadmin(request);
+    const parsed = VoiceTransportConfigSchema.parse(request.body);
+    const { runtime, pub } = localStore.saveVoiceTransportConfig(
+      parsed,
+      config.voiceTransport!
+    );
+    await transportManager.applyConfig(runtime);
+    const health = await transportManager.healthCheck();
+    return {
+      config: pub,
+      health,
+      catalog: VOICE_TRANSPORT_CATALOG,
+    };
+  });
+
+  app.post("/api/voice-transport/test", async (request) => {
+    requireSuperadmin(request);
+    const parsed = VoiceTransportConfigSchema.parse(request.body);
+    const health = await transportManager.testConnection(parsed);
+    return { health };
+  });
+
+  // Telephony & PBX Call-Control Hooks (Superadmin)
+  app.post("/api/telephony/transfer", async (request) => {
+    requireSuperadmin(request);
+    const parsed = SipTransferBodySchema.parse(request.body);
+    return transportManager.transferCall(parsed);
+  });
+
+  app.post("/api/telephony/hangup", async (request) => {
+    requireSuperadmin(request);
+    const parsed = SipHangupBodySchema.parse(request.body ?? {});
+    return transportManager.hangup(parsed.callId);
+  });
+
+  app.post("/api/telephony/dtmf", async (request) => {
+    requireSuperadmin(request);
+    const parsed = SipDtmfBodySchema.parse(request.body);
+    return transportManager.sendDtmf(parsed);
+  });
+
+  app.post("/api/telephony/dial", async (request) => {
+    requireSuperadmin(request);
+    const parsed = SipDialBodySchema.parse(request.body);
+    return transportManager.dialOutbound(parsed);
+  });
+
+  // LiveKit Webhook Endpoint (Authenticated via LiveKit JWT Authorization Header)
+  app.post("/api/telephony/livekit/webhook", async (request, reply) => {
+    const rawBody =
+      typeof request.body === "string"
+        ? request.body
+        : JSON.stringify(request.body ?? {});
+    const authHeader = request.headers.authorization;
+    try {
+      const outcome = await transportManager.handleLiveKitWebhook(rawBody, authHeader);
+      return { ok: true, ...outcome };
+    } catch (err) {
+      return reply.code(401).send({
+        ok: false,
+        error: "INVALID_LIVEKIT_WEBHOOK",
+        message: err instanceof Error ? err.message : "Invalid LiveKit webhook signature",
+      });
+    }
+  });
+
+  // Internal MCP-to-Orchestrator Call-Control Bridge (Protected by per-process internal token)
+  const requireInternalBridge = (request: FastifyRequest) => {
+    const token = request.headers["x-internal-token"];
+    if (token !== internalBridgeToken) {
+      throw new AuthHttpError(403, "FORBIDDEN", "Invalid internal bridge token.");
+    }
+  };
+
+  app.post("/api/internal/telephony/transfer", async (request) => {
+    requireInternalBridge(request);
+    const parsed = SipTransferBodySchema.parse(request.body);
+    return transportManager.transferCall(parsed);
+  });
+
+  app.post("/api/internal/telephony/hangup", async (request) => {
+    requireInternalBridge(request);
+    const parsed = SipHangupBodySchema.parse(request.body ?? {});
+    return transportManager.hangup(parsed.callId);
+  });
+
+  app.post("/api/internal/telephony/dtmf", async (request) => {
+    requireInternalBridge(request);
+    const parsed = SipDtmfBodySchema.parse(request.body);
+    return transportManager.sendDtmf(parsed);
+  });
+
+  // Inbound Telephony Media Stream WebSockets (Pipecat / Jambonz / FreeSWITCH mod_audio_stream)
+  app.get("/ws/pipecat", { websocket: true }, (socket, request) => {
+    const q = request.query as { callId?: string; token?: string };
+    if (q.token && q.token !== internalBridgeToken && !localStore.verifyToken(q.token)) {
+      socket.close(4401, "Unauthorized");
+      return;
+    }
+    const attached = transportManager.attachInboundTelephonyWs("pipecat", socket, {
+      callId: q.callId,
+    });
+    if (!attached) {
+      socket.close(4409, "Pipecat transport is not active");
+    }
+  });
+
+  app.get("/ws/jambonz", { websocket: true }, (socket, request) => {
+    const q = request.query as {
+      callId?: string;
+      codec?: TelephonyCodec;
+      sampleRate?: string;
+      callerId?: string;
+    };
+    const attached = transportManager.attachInboundTelephonyWs("jambonz", socket, {
+      callId: q.callId,
+      flavor: "jambonz",
+      codec: q.codec,
+      sampleRate: q.sampleRate ? Number(q.sampleRate) : undefined,
+      callerId: q.callerId,
+    });
+    if (!attached) {
+      socket.close(4409, "Jambonz transport is not active");
+    }
+  });
+
+  app.get("/ws/freeswitch", { websocket: true }, (socket, request) => {
+    const q = request.query as {
+      callId?: string;
+      codec?: TelephonyCodec;
+      sampleRate?: string;
+      callerId?: string;
+    };
+    const attached = transportManager.attachInboundTelephonyWs("jambonz", socket, {
+      callId: q.callId,
+      flavor: "freeswitch",
+      codec: q.codec ?? "pcmu",
+      sampleRate: q.sampleRate ? Number(q.sampleRate) : 8000,
+      callerId: q.callerId,
+    });
+    if (!attached) {
+      socket.close(4409, "Jambonz/FreeSWITCH transport is not active");
+    }
+  });
+
   // Multi-Provider AI Endpoints (Keys Encrypted Server-Side; Superadmin Config)
   // =========================================================================
   app.get("/api/ai/providers", async (request) => {
@@ -728,6 +942,7 @@ async function main(): Promise<void> {
       return;
     }
 
+    transportManager.getBrowserAdapter().registerBrowserSession(1);
     const session = new VoiceSessionOrchestrator(socket, {
       config,
       asr,
@@ -738,6 +953,7 @@ async function main(): Promise<void> {
       localStore,
       userId: user.id,
       userRole: user.role,
+      getTransportHealth: () => transportManager.healthCheck(),
     });
 
     void session.sendSystemStatus();
@@ -747,11 +963,13 @@ async function main(): Promise<void> {
     });
 
     socket.on("close", () => {
+      transportManager.getBrowserAdapter().registerBrowserSession(-1);
       session.dispose();
     });
   });
 
   const shutdown = async () => {
+    await transportManager.stop();
     await app.close();
     await mcp.close();
     localStore.close();

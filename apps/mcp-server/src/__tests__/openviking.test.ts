@@ -183,6 +183,9 @@ describe("OpenViking LanceDB Context Store, Multi-Format Knowledge & Memory", ()
       expect(names).toContain("ingest_knowledge");
       expect(names).toContain("save_memory");
       expect(names).toContain("get_session_turns");
+      expect(names).toContain("sip_transfer_extension");
+      expect(names).toContain("sip_hangup");
+      expect(names).toContain("sip_send_dtmf");
 
       const ingestRes = await client.callTool({
         name: "ingest_knowledge",

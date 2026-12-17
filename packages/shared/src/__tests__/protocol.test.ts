@@ -13,6 +13,9 @@ import {
   MEMORY_ENGINE_CATALOG,
   MemoryEngineRuntimeConfigSchema,
   parseOpenVikingUri,
+  sanitizeVoiceOnlyText,
+  VOICE_TRANSPORT_CATALOG,
+  VoiceTransportConfigSchema,
 } from "../index.js";
 
 describe("shared protocol and OpenViking URI utilities", () => {
@@ -119,5 +122,38 @@ describe("shared protocol and OpenViking URI utilities", () => {
     expect(detectIndicScript("පපුවේ මහන්සිය")).toBe("sin_Sinh");
     expect(detectIndicScript("நெஞ்சு வலி")).toBe("tam_Taml");
     expect(detectIndicScript("chest pain")).toBeNull();
+  });
+
+  it("validates VOICE_TRANSPORT catalog/schemas and enforces voice-only telephony guardrails", () => {
+    expect(Object.keys(VOICE_TRANSPORT_CATALOG)).toEqual([
+      "livekit",
+      "pipecat",
+      "jambonz",
+      "browser_ws",
+    ]);
+    expect(
+      VoiceTransportConfigSchema.parse({ transport: "livekit", sipPort: 5060 }).transport
+    ).toBe("livekit");
+
+    const dirty = [
+      "- **Bold point** with [Clinic Info](https://example.com/opd) 🏥😊",
+      "- Second sentence! https://test.org/path",
+      "```ts\nconst x = 1;\n```",
+      "Third sentence about ශ්‍රී ලංකා clinic.",
+      "Fourth sentence should be trimmed.",
+    ].join("\n");
+
+    const clean = sanitizeVoiceOnlyText(dirty, 3);
+    expect(clean).not.toContain("**");
+    expect(clean).not.toContain("https://");
+    expect(clean).not.toContain("🏥");
+    expect(clean).not.toContain("const x = 1");
+    expect(clean).toContain("Clinic Info");
+    // Preserves Sinhala ZWJ conjuncts intact!
+    expect(clean).toContain("ශ්‍රී ලංකා");
+    expect(clean).not.toContain("Fourth sentence");
+
+    const headingClean = sanitizeVoiceOnlyText("# Clinic Hours\nOpen 8 AM.", 3);
+    expect(headingClean).toBe("Clinic Hours. Open 8 AM.");
   });
 });

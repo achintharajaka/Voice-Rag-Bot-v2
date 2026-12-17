@@ -1,5 +1,6 @@
 import {
   PROVIDER_CATALOG,
+  sanitizeVoiceOnlyText,
   type AiProviderId,
   type AiRuntimeConfig,
   type DialectHint,
@@ -19,6 +20,7 @@ export interface RefinementRequest {
   context: RetrieveContextResult;
   signal: AbortSignal;
   aiConfigOverride?: AiRuntimeConfig;
+  voiceOnlyTelephony?: boolean;
 }
 
 export interface RefinementStats {
@@ -39,6 +41,7 @@ export interface ConversationRequest {
   context: RetrieveContextResult;
   signal: AbortSignal;
   aiConfigOverride?: AiRuntimeConfig;
+  voiceOnlyTelephony?: boolean;
   offlineTranslateFn?: (
     text: string,
     srcLang: LangCode,
@@ -185,13 +188,27 @@ export function buildConversationMessages(req: ConversationRequest): ChatMessage
   return messages;
 }
 
-function stripTtsMarkdownArtifacts(chunk: string, isFirst: boolean): string {
-  let out = chunk.replace(/[*`#]/g, "");
+function stripTtsMarkdownArtifacts(
+  chunk: string,
+  isFirst: boolean,
+  voiceOnlyTelephony = false
+): string {
+  let out = voiceOnlyTelephony
+    ? chunk
+        .replace(/[*`_~#]/g, "")
+        .replace(/\p{Extended_Pictographic}|\uFE0F|\uFE0E/gu, "")
+    : chunk.replace(/[*`#]/g, "");
   if (isFirst) {
     out = out.replace(/^["'“‘\s]+/, "");
   }
   return out;
 }
+
+const TELEPHONY_SYSTEM_ADDENDUM = `
+
+STRICT TELEPHONY VOICE-ONLY RULES:
+- This is a live phone call. Reply concisely in 1 to 3 short spoken sentences maximum.
+- Plain spoken text ONLY: NEVER output Markdown, asterisks, bullet points, numbered lists, URLs, web links, emojis, or code blocks.`;
 
 export class LlmRefinementEngine {
   private defaultConfig: AiRuntimeConfig;
@@ -461,14 +478,17 @@ export class LlmRefinementEngine {
 
     if (cfg.provider === "local_nllb") {
       this.activeMode = "local_nllb";
-      yield req.nllbDraft;
+      const out = req.voiceOnlyTelephony
+        ? sanitizeVoiceOnlyText(req.nllbDraft, 3)
+        : req.nllbDraft;
+      yield out;
       return {
         firstTokenMs: 0,
         totalMs: 0,
         fallbackMode: mcpTimedOut ? "mcp_timeout" : "none",
         providerUsed: "local_nllb",
         modelUsed: cfg.model,
-        fullText: req.nllbDraft,
+        fullText: out,
       };
     }
 
@@ -675,9 +695,11 @@ export class LlmRefinementEngine {
       const tokenIterable = this.createProviderStream(
         effectiveCfg,
         {
-          systemPrompt: CONVERSATION_SYSTEM_PROMPT,
+          systemPrompt: req.voiceOnlyTelephony
+            ? `${CONVERSATION_SYSTEM_PROMPT}${TELEPHONY_SYSTEM_ADDENDUM}`
+            : CONVERSATION_SYSTEM_PROMPT,
           messages,
-          maxTokens: 420,
+          maxTokens: req.voiceOnlyTelephony ? 180 : 420,
         },
         abortController.signal
       );
@@ -693,7 +715,11 @@ export class LlmRefinementEngine {
           this.activeMode = effectiveCfg.provider;
         }
 
-        const cleaned = stripTtsMarkdownArtifacts(rawChunk, accumulated.length === 0);
+        const cleaned = stripTtsMarkdownArtifacts(
+          rawChunk,
+          accumulated.length === 0,
+          Boolean(req.voiceOnlyTelephony)
+        );
         if (cleaned) {
           accumulated += cleaned;
           yield cleaned;
@@ -701,13 +727,16 @@ export class LlmRefinementEngine {
       }
 
       if (accumulated.trim().length > 0) {
+        const finalClean = req.voiceOnlyTelephony
+          ? sanitizeVoiceOnlyText(accumulated, 3)
+          : accumulated.replace(/["'”’]+$/, "").trim();
         return {
           firstTokenMs,
           totalMs: Math.round(performance.now() - start),
           fallbackMode: mcpTimedOut ? "mcp_timeout" : "none",
           providerUsed: effectiveCfg.provider,
           modelUsed: effectiveCfg.model,
-          fullText: accumulated.replace(/["'”’]+$/, "").trim(),
+          fullText: finalClean,
         };
       }
     } catch (err) {
