@@ -40,6 +40,20 @@ services:
       HF_CACHE_DIR: "/models/hf-cache"
       VAD_MODEL_PATH: "/models/vad/silero_vad.onnx"
       MODELS_DIR: "/models"
+      VOICE_TRANSPORT: "${VOICE_TRANSPORT:-livekit}"
+      LIVEKIT_URL: "${LIVEKIT_URL:-ws://livekit-server:7880}"
+      LIVEKIT_API_KEY: "${LIVEKIT_API_KEY:-devkey}"
+      LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET:-secret}"
+      SIP_PORT: "${SIP_PORT:-5060}"
+      SIP_RTP_PORT_RANGE: "${SIP_RTP_PORT_RANGE:-10000-20000}"
+      PBX_SIP_DOMAIN: "${PBX_SIP_DOMAIN:-}"
+      PBX_SIP_USERNAME: "${PBX_SIP_USERNAME:-}"
+      PBX_SIP_PASSWORD: "${PBX_SIP_PASSWORD:-}"
+      PBX_FALLBACK_EXTENSION: "${PBX_FALLBACK_EXTENSION:-100}"
+      PIPECAT_URL: "${PIPECAT_URL:-ws://127.0.0.1:8765}"
+      JAMBONZ_WS_URL: "${JAMBONZ_WS_URL:-ws://127.0.0.1:3001}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./models:/models
     ports:
@@ -80,5 +94,49 @@ services:
     ports:
       - "11434:11434"
 
+  # Optional Self-Hosted Telephony & SIP Stack:
+  # Run with: docker compose --profile telephony up -d redis livekit-server livekit-sip
+  redis:
+    image: redis:7-alpine
+    profiles: ["telephony"]
+    restart: unless-stopped
+    command: redis-server --save 60 1 --loglevel warning
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+
+  livekit-server:
+    image: livekit/livekit-server:latest
+    profiles: ["telephony"]
+    restart: unless-stopped
+    command: --config /etc/livekit.yaml
+    depends_on:
+      - redis
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "50000-50100:50000-50100/udp"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./config/livekit.yaml:/etc/livekit.yaml:ro
+
+  livekit-sip:
+    image: livekit/sip:latest
+    profiles: ["telephony"]
+    restart: unless-stopped
+    depends_on:
+      - redis
+      - livekit-server
+    ports:
+      - "5060:5060/udp"
+      - "5060:5060/tcp"
+      # Expand to 10000-20000:10000-20000/udp on Linux production hosts
+      - "10000-10100:10000-10100/udp"
+    volumes:
+      - ./config/sip.yaml:/sip/config.yaml:ro
+
 volumes:
   ollama_data:
+  redis_data:

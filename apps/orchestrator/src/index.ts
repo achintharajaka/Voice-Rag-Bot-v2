@@ -8,7 +8,13 @@ import {
   DialectHintSchema,
   DomainModeSchema,
   LangCodeSchema,
+  MEMORY_ENGINE_CATALOG,
+  MemoryEngineIdSchema,
+  MemoryEngineRuntimeConfigSchema,
+  VOICE_TRANSPORT_CATALOG,
+  VoiceTransportConfigSchema,
   type AuthUser,
+  type TelephonyCodec,
 } from "@voice-rag/shared";
 import { z, ZodError } from "zod";
 import { loadOrchestratorConfig } from "./config.js";
@@ -22,77 +28,147 @@ import {
   LocalPersistenceStore,
 } from "./storage/local-store.js";
 import { VoiceSessionOrchestrator } from "./session/voice-session-orchestrator.js";
+import { VoiceTransportManager } from "./transport/transport-manager.js";
 
-const UpsertGlossaryBodySchema = z.object({
-  id: z.string().min(1),
-  domain: DomainModeSchema,
-  dialect: DialectHintSchema.default("standard"),
-  sinhala_term: z.string().min(1),
-  tamil_standard: z.string().min(1),
-  tamil_dialect: z.string().default(""),
-  english_alias: z.string().default(""),
-  context_note: z.string().default(""),
-});
+const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
-const FetchModelsBodySchema = z.object({
-  provider: AiProviderIdSchema,
-  apiKey: z.string().optional(),
-  baseUrl: z.string().optional(),
-});
+function assertSafeRouteId(id: string, label: string): string {
+  if (!SAFE_ID_REGEX.test(id)) {
+    throw new AuthHttpError(400, "INVALID_ID", `Invalid ${label} format.`);
+  }
+  return id;
+}
 
-const IngestKnowledgeBodySchema = z.object({
-  sourceName: z.string().min(1),
-  sourceType: z
-    .enum([
-      "text",
-      "markdown",
-      "csv",
-      "excel",
-      "pdf",
-      "docx",
-      "json",
-      "schema",
-      "sqlite",
-    ])
-    .optional(),
-  textContent: z.string().optional(),
-  bufferBase64: z.string().optional(),
-});
+const UpsertGlossaryBodySchema = z
+  .object({
+    id: z.string().regex(SAFE_ID_REGEX),
+    domain: DomainModeSchema,
+    dialect: DialectHintSchema.default("standard"),
+    sinhala_term: z.string().min(1).max(200),
+    tamil_standard: z.string().min(1).max(200),
+    tamil_dialect: z.string().max(200).default(""),
+    english_alias: z.string().max(200).default(""),
+    context_note: z.string().max(500).default(""),
+  })
+  .strict();
 
-const SaveMemoryBodySchema = z.object({
-  sessionId: z.string().min(1),
-  title: z.string().min(1),
-  content: z.string().min(1),
-  tags: z.array(z.string()).optional().default([]),
-  lang: LangCodeSchema.optional(),
-});
+const FetchModelsBodySchema = z
+  .object({
+    provider: AiProviderIdSchema,
+    apiKey: z.string().max(400).optional(),
+    baseUrl: z.string().max(400).optional(),
+  })
+  .strict();
 
-const LoginBodySchema = z.object({
-  email: z.string().min(1),
-  password: z.string().min(1),
-});
+const IngestKnowledgeBodySchema = z
+  .object({
+    sourceName: z.string().min(1).max(180),
+    sourceType: z
+      .enum([
+        "text",
+        "markdown",
+        "csv",
+        "excel",
+        "pdf",
+        "docx",
+        "json",
+        "schema",
+        "sqlite",
+      ])
+      .optional(),
+    textContent: z.string().max(2_000_000).optional(),
+    bufferBase64: z.string().max(22_000_000).optional(),
+  })
+  .strict();
 
-const SignupBodySchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(8),
-  displayName: z.string().optional(),
-});
+const SaveMemoryBodySchema = z
+  .object({
+    sessionId: z.string().regex(SAFE_ID_REGEX),
+    title: z.string().min(1).max(160),
+    content: z.string().min(1).max(2500),
+    tags: z.array(z.string().max(50)).max(20).optional().default([]),
+    lang: LangCodeSchema.optional(),
+  })
+  .strict();
 
-const GmailLoginBodySchema = z.object({
-  idToken: z.string().optional(),
-  email: z.string().optional(),
-  displayName: z.string().optional(),
-});
+const TestMemoryConnectionBodySchema = z
+  .object({
+    engine: MemoryEngineIdSchema.optional(),
+    externalUrl: z.string().max(400).optional(),
+  })
+  .strict();
 
-const UpdateEmailBodySchema = z.object({
-  newEmail: z.string().email(),
-  currentPassword: z.string().optional(),
-});
+const SipTransferBodySchema = z
+  .object({
+    callId: z.string().max(128).optional(),
+    extension: z.string().min(1).max(64),
+    reason: z.string().max(200).optional(),
+  })
+  .strict();
 
-const ChangePasswordBodySchema = z.object({
-  currentPassword: z.string().optional(),
-  newPassword: z.string().min(8),
-});
+const SipHangupBodySchema = z
+  .object({
+    callId: z.string().max(128).optional(),
+  })
+  .strict();
+
+const SipDtmfBodySchema = z
+  .object({
+    callId: z.string().max(128).optional(),
+    digits: z.string().min(1).max(32),
+  })
+  .strict();
+
+const SipDialBodySchema = z
+  .object({
+    toNumber: z.string().min(1).max(64),
+    roomName: z.string().max(128).optional(),
+  })
+  .strict();
+
+const ReorderMemoriesBodySchema = z
+  .object({
+    orderedIds: z.array(z.string().regex(SAFE_ID_REGEX)).max(500),
+  })
+  .strict();
+
+// .strict() rejects mass-assignment attempts like role: "superadmin" at signup
+const LoginBodySchema = z
+  .object({
+    email: z.string().min(1).max(200),
+    password: z.string().min(1).max(200),
+  })
+  .strict();
+
+const SignupBodySchema = z
+  .object({
+    email: z.string().email().max(200),
+    password: z.string().min(8).max(200),
+    displayName: z.string().max(80).optional(),
+  })
+  .strict();
+
+const GmailLoginBodySchema = z
+  .object({
+    idToken: z.string().max(4096).optional(),
+    email: z.string().max(200).optional(),
+    displayName: z.string().max(80).optional(),
+  })
+  .strict();
+
+const UpdateEmailBodySchema = z
+  .object({
+    newEmail: z.string().email().max(200),
+    currentPassword: z.string().max(200).optional(),
+  })
+  .strict();
+
+const ChangePasswordBodySchema = z
+  .object({
+    currentPassword: z.string().max(200).optional(),
+    newPassword: z.string().min(8).max(200),
+  })
+  .strict();
 
 function extractBearerToken(request: FastifyRequest): string | undefined {
   const authHeader = request.headers.authorization;
@@ -111,8 +187,24 @@ async function main(): Promise<void> {
 
   const localStore = new LocalPersistenceStore(config.localDbPath!, {
     googleClientId: config.googleClientId,
+    authSecret: config.authSecret,
   });
-  const mcp = new OpenVikingMcpClient(config.mcpServerEntry, config.mcpHttpUrl);
+
+  // Hydrate server-side encrypted API keys cleanly without sending keys to browsers
+  const storedEncryptedKeys = localStore.getDecryptedProviderKeys();
+  const mergedProviderKeys = {
+    ...config.providerApiKeys,
+    ...storedEncryptedKeys,
+  };
+
+  const internalBridgeToken =
+    process.env.ORCHESTRATOR_INTERNAL_TOKEN?.trim() ||
+    crypto.randomBytes(24).toString("hex");
+
+  const mcp = new OpenVikingMcpClient(config.mcpServerEntry, config.mcpHttpUrl, {
+    internalUrl: `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${config.port}`,
+    internalToken: internalBridgeToken,
+  });
   const nmt = new NllbTranslator(
     config.nllbModel,
     config.nllbDtype,
@@ -131,13 +223,28 @@ async function main(): Promise<void> {
     model: config.aiModel,
     ollamaHost: config.ollamaHost,
     llamaCppUrl: config.llamaCppUrl,
-    providerApiKeys: config.providerApiKeys,
+    providerApiKeys: mergedProviderKeys,
     providerBaseUrls: config.providerBaseUrls,
     firstTokenTimeoutMs: config.llmFirstTokenTimeoutMs,
   });
   const tts = new DualTtsEngine(config.ttsVoices, config.ttsNumThreads);
 
   await mcp.connect();
+  const savedMemConfig = localStore.getMemoryEngineConfig();
+  if (savedMemConfig) {
+    await mcp.setMemoryEngine(savedMemConfig);
+  }
+  const initialTransport = localStore.getVoiceTransportConfig(config.voiceTransport!);
+  const transportManager = new VoiceTransportManager(initialTransport.runtime, {
+    config,
+    asr,
+    mcp,
+    nmt,
+    llm,
+    tts,
+    localStore,
+  });
+  void transportManager.start();
   void nmt.init();
   void tts.init();
 
@@ -145,10 +252,18 @@ async function main(): Promise<void> {
 
   const app = Fastify({
     logger: true,
-    bodyLimit: 25 * 1024 * 1024, // 25 MB for PDFs, Excel, DOCX, and SQLite DBs
+    bodyLimit: 25 * 1024 * 1024,
   });
   await app.register(cors, { origin: true });
   await app.register(websocket);
+
+  // Baseline security headers on all HTTP responses
+  app.addHook("onSend", async (_request, reply, payload) => {
+    reply.header("X-Content-Type-Options", "nosniff");
+    reply.header("X-Frame-Options", "DENY");
+    reply.header("Referrer-Policy", "no-referrer");
+    return payload;
+  });
 
   app.setErrorHandler((err, _request, reply) => {
     if (err instanceof AuthHttpError) {
@@ -183,11 +298,25 @@ async function main(): Promise<void> {
     return user;
   }
 
+  function requireSuperadmin(request: FastifyRequest): AuthUser {
+    const user = requireAuth(request);
+    if (user.role !== "superadmin") {
+      throw new AuthHttpError(
+        403,
+        "FORBIDDEN",
+        "Superadmin privileges are required for system configuration changes."
+      );
+    }
+    return user;
+  }
+
   // Public Health Endpoint
   app.get("/health", async () => {
-    const [asrStatus, llmStatus] = await Promise.all([
+    const [asrStatus, llmStatus, memStatus, transportHealth] = await Promise.all([
       asr.refreshHealth(),
       llm.refreshHealth(),
+      mcp.getMemoryEngineStatus(),
+      transportManager.healthCheck().catch(() => null),
     ]);
     const ttsStatus = tts.getStatus();
     const publicAi = llm.getPublicSettings();
@@ -206,6 +335,13 @@ async function main(): Promise<void> {
         ttsTa: ttsStatus.ttsTa,
         ttsEn: ttsStatus.ttsEn,
         ttsVoices: ttsStatus.ttsVoices,
+        memoryEngine: memStatus.engine,
+        memoryEngineMode: memStatus.mode,
+        memoryExternalOk: memStatus.externalConnected,
+        voiceTransport: transportHealth?.transport ?? transportManager.getActiveConfig().transport,
+        voiceTransportOk: transportHealth?.connected ?? false,
+        sipBridgeOk: transportHealth?.sipBridge.ok ?? false,
+        pbxRegistered: transportHealth?.pbxRegistered.ok ?? false,
       },
       auth: {
         googleOAuthEnabled: localStore.isGoogleOAuthEnabled,
@@ -214,7 +350,7 @@ async function main(): Promise<void> {
   });
 
   // =========================================================================
-  // Authentication Endpoints (Preset superadmin@rag.lk, Email Signup, Gmail)
+  // Authentication Endpoints (Rate Limited & Mass-Assignment Protected)
   // =========================================================================
   app.get("/api/auth/config", async () => {
     return {
@@ -224,7 +360,7 @@ async function main(): Promise<void> {
 
   app.post("/api/auth/login", async (request) => {
     const body = LoginBodySchema.parse(request.body);
-    const session = localStore.loginWithEmail(body.email, body.password);
+    const session = localStore.loginWithEmail(body.email, body.password, request.ip);
     return {
       ...session,
       googleOAuthEnabled: localStore.isGoogleOAuthEnabled,
@@ -281,6 +417,7 @@ async function main(): Promise<void> {
     if (q.error || !q.code || !q.state) {
       return reply.redirect(`/?auth_error=${encodeURIComponent(q.error ?? "oauth_cancelled")}`);
     }
+    // Single-use state validation consumed synchronously before async exchange
     const exp = oauthStates.get(q.state);
     oauthStates.delete(q.state);
     if (!exp || exp < Date.now()) {
@@ -344,8 +481,14 @@ async function main(): Promise<void> {
     return { user: updated };
   });
 
+  // Explicit 403/404 trap preventing undocumented /admin path guessing
+  app.all("/admin", async (request) => {
+    requireSuperadmin(request);
+    return { ok: true };
+  });
+
   // =========================================================================
-  // Local Preferences, Conversation History & Clear-All Data
+  // Local Preferences, Conversation History & Clear-All Data (User Scoped)
   // =========================================================================
   app.get("/api/preferences", async (request) => {
     const user = requireAuth(request);
@@ -367,52 +510,306 @@ async function main(): Promise<void> {
   app.get("/api/conversations/:sessionId", async (request) => {
     const user = requireAuth(request);
     const params = request.params as { sessionId: string };
-    const turns = localStore.getConversationTurns(user.id, params.sessionId);
+    const sessionId = assertSafeRouteId(params.sessionId, "sessionId");
+    localStore.assertSessionOwnership(user.id, user.role, sessionId);
+    const turns = localStore.getConversationTurns(user.id, sessionId);
     return { turns };
   });
 
   app.delete("/api/conversations/:sessionId", async (request) => {
     const user = requireAuth(request);
     const params = request.params as { sessionId: string };
-    const removedLocal = localStore.deleteConversationSession(user.id, params.sessionId);
-    const removedMcp = await mcp.purgeSession(params.sessionId);
-    return { sessionId: params.sessionId, removedLocal, removedMcp };
+    const sessionId = assertSafeRouteId(params.sessionId, "sessionId");
+    localStore.assertSessionOwnership(user.id, user.role, sessionId);
+    const removedLocal = localStore.deleteConversationSession(user.id, sessionId);
+    const removedMcp = removedLocal > 0 ? await mcp.purgeSession(sessionId) : 0;
+    return { sessionId, removedLocal, removedMcp };
   });
 
   app.delete("/api/data/all", async (request) => {
     const user = requireAuth(request);
     const localResult = localStore.clearAllUserData(user.id);
-    const mcpResult = await mcp.purgeAllData();
+    if (user.role === "superadmin") {
+      const mcpResult = await mcp.purgeAllData();
+      return {
+        ok: true,
+        scope: "system",
+        ...localResult,
+        ...mcpResult,
+      };
+    }
+    // Non-admin users only erase their own sessions and memories, never global docs
+    let removedMemories = 0;
+    for (const memId of localResult.ownedMemoryIds) {
+      removedMemories += await mcp.deleteMemory(memId);
+    }
     return {
       ok: true,
-      ...localResult,
-      ...mcpResult,
+      scope: "user",
+      removedTurns: localResult.removedTurns,
+      removedSessions: localResult.removedSessions,
+      removedDocuments: 0,
+      removedMemories,
+      removedCustomGlossaries: 0,
     };
   });
 
   // =========================================================================
-  // Multi-Provider AI Endpoints (Protected)
+  // Free MIT Memory Engine Switcher (OpenViking | Hindsight | Supermemory)
+  // =========================================================================
+  app.get("/api/memory-engine", async (request) => {
+    requireAuth(request);
+    const [status, insights] = await Promise.all([
+      mcp.getMemoryEngineStatus(),
+      mcp.getMemoryEngineInsights(),
+    ]);
+    return {
+      status,
+      insights,
+      catalog: MEMORY_ENGINE_CATALOG,
+    };
+  });
+
+  app.post("/api/memory-engine/config", async (request) => {
+    requireSuperadmin(request);
+    const parsed = MemoryEngineRuntimeConfigSchema.parse(request.body);
+    try {
+      const updated = await mcp.setMemoryEngine(parsed);
+      localStore.saveMemoryEngineConfig({
+        engine: updated.engine,
+        mode: updated.mode,
+        externalUrl: updated.externalUrl,
+      });
+      const insights = await mcp.getMemoryEngineInsights();
+      return {
+        status: updated,
+        insights,
+        catalog: MEMORY_ENGINE_CATALOG,
+      };
+    } catch (err) {
+      throw new AuthHttpError(
+        400,
+        "INVALID_MEMORY_ENGINE_CONFIG",
+        err instanceof Error ? err.message : "Invalid memory engine endpoint URL."
+      );
+    }
+  });
+
+  app.post("/api/memory-engine/test", async (request) => {
+    requireSuperadmin(request);
+    const parsed = TestMemoryConnectionBodySchema.parse(request.body);
+    try {
+      return await mcp.testMemoryEngineConnection(parsed.externalUrl, parsed.engine);
+    } catch (err) {
+      throw new AuthHttpError(
+        400,
+        "INVALID_URL",
+        err instanceof Error ? err.message : "Invalid external URL."
+      );
+    }
+  });
+
+  // =========================================================================
+  // Swappable Voice Transport & SIP / PBX Configuration (Superadmin Write)
+  // =========================================================================
+  app.get("/api/voice-transport", async (request) => {
+    requireAuth(request);
+    const { pub } = localStore.getVoiceTransportConfig(config.voiceTransport!);
+    const health = await transportManager.healthCheck();
+    return {
+      config: pub,
+      health,
+      catalog: VOICE_TRANSPORT_CATALOG,
+    };
+  });
+
+  app.post("/api/voice-transport/config", async (request) => {
+    requireSuperadmin(request);
+    const parsed = VoiceTransportConfigSchema.parse(request.body);
+    const { runtime, pub } = localStore.saveVoiceTransportConfig(
+      parsed,
+      config.voiceTransport!
+    );
+    await transportManager.applyConfig(runtime);
+    const health = await transportManager.healthCheck();
+    return {
+      config: pub,
+      health,
+      catalog: VOICE_TRANSPORT_CATALOG,
+    };
+  });
+
+  app.post("/api/voice-transport/test", async (request) => {
+    requireSuperadmin(request);
+    const parsed = VoiceTransportConfigSchema.parse(request.body);
+    const health = await transportManager.testConnection(parsed);
+    return { health };
+  });
+
+  // Telephony & PBX Call-Control Hooks (Superadmin)
+  app.post("/api/telephony/transfer", async (request) => {
+    requireSuperadmin(request);
+    const parsed = SipTransferBodySchema.parse(request.body);
+    return transportManager.transferCall(parsed);
+  });
+
+  app.post("/api/telephony/hangup", async (request) => {
+    requireSuperadmin(request);
+    const parsed = SipHangupBodySchema.parse(request.body ?? {});
+    return transportManager.hangup(parsed.callId);
+  });
+
+  app.post("/api/telephony/dtmf", async (request) => {
+    requireSuperadmin(request);
+    const parsed = SipDtmfBodySchema.parse(request.body);
+    return transportManager.sendDtmf(parsed);
+  });
+
+  app.post("/api/telephony/dial", async (request) => {
+    requireSuperadmin(request);
+    const parsed = SipDialBodySchema.parse(request.body);
+    return transportManager.dialOutbound(parsed);
+  });
+
+  // LiveKit Webhook Endpoint (Authenticated via LiveKit JWT Authorization Header)
+  app.post("/api/telephony/livekit/webhook", async (request, reply) => {
+    const rawBody =
+      typeof request.body === "string"
+        ? request.body
+        : JSON.stringify(request.body ?? {});
+    const authHeader = request.headers.authorization;
+    try {
+      const outcome = await transportManager.handleLiveKitWebhook(rawBody, authHeader);
+      return { ok: true, ...outcome };
+    } catch (err) {
+      return reply.code(401).send({
+        ok: false,
+        error: "INVALID_LIVEKIT_WEBHOOK",
+        message: err instanceof Error ? err.message : "Invalid LiveKit webhook signature",
+      });
+    }
+  });
+
+  // Internal MCP-to-Orchestrator Call-Control Bridge (Protected by per-process internal token)
+  const requireInternalBridge = (request: FastifyRequest) => {
+    const token = request.headers["x-internal-token"];
+    if (token !== internalBridgeToken) {
+      throw new AuthHttpError(403, "FORBIDDEN", "Invalid internal bridge token.");
+    }
+  };
+
+  app.post("/api/internal/telephony/transfer", async (request) => {
+    requireInternalBridge(request);
+    const parsed = SipTransferBodySchema.parse(request.body);
+    return transportManager.transferCall(parsed);
+  });
+
+  app.post("/api/internal/telephony/hangup", async (request) => {
+    requireInternalBridge(request);
+    const parsed = SipHangupBodySchema.parse(request.body ?? {});
+    return transportManager.hangup(parsed.callId);
+  });
+
+  app.post("/api/internal/telephony/dtmf", async (request) => {
+    requireInternalBridge(request);
+    const parsed = SipDtmfBodySchema.parse(request.body);
+    return transportManager.sendDtmf(parsed);
+  });
+
+  // Inbound Telephony Media Stream WebSockets (Pipecat / Jambonz / FreeSWITCH mod_audio_stream)
+  app.get("/ws/pipecat", { websocket: true }, (socket, request) => {
+    const q = request.query as { callId?: string; token?: string };
+    if (q.token && q.token !== internalBridgeToken && !localStore.verifyToken(q.token)) {
+      socket.close(4401, "Unauthorized");
+      return;
+    }
+    const attached = transportManager.attachInboundTelephonyWs("pipecat", socket, {
+      callId: q.callId,
+    });
+    if (!attached) {
+      socket.close(4409, "Pipecat transport is not active");
+    }
+  });
+
+  app.get("/ws/jambonz", { websocket: true }, (socket, request) => {
+    const q = request.query as {
+      callId?: string;
+      codec?: TelephonyCodec;
+      sampleRate?: string;
+      callerId?: string;
+    };
+    const attached = transportManager.attachInboundTelephonyWs("jambonz", socket, {
+      callId: q.callId,
+      flavor: "jambonz",
+      codec: q.codec,
+      sampleRate: q.sampleRate ? Number(q.sampleRate) : undefined,
+      callerId: q.callerId,
+    });
+    if (!attached) {
+      socket.close(4409, "Jambonz transport is not active");
+    }
+  });
+
+  app.get("/ws/freeswitch", { websocket: true }, (socket, request) => {
+    const q = request.query as {
+      callId?: string;
+      codec?: TelephonyCodec;
+      sampleRate?: string;
+      callerId?: string;
+    };
+    const attached = transportManager.attachInboundTelephonyWs("jambonz", socket, {
+      callId: q.callId,
+      flavor: "freeswitch",
+      codec: q.codec ?? "pcmu",
+      sampleRate: q.sampleRate ? Number(q.sampleRate) : 8000,
+      callerId: q.callerId,
+    });
+    if (!attached) {
+      socket.close(4409, "Jambonz/FreeSWITCH transport is not active");
+    }
+  });
+
+  // Multi-Provider AI Endpoints (Keys Encrypted Server-Side; Superadmin Config)
   // =========================================================================
   app.get("/api/ai/providers", async (request) => {
     requireAuth(request);
-    return llm.getPublicSettings();
+    return {
+      ...llm.getPublicSettings(),
+      hints: localStore.getPublicProviderHints(),
+    };
   });
 
   app.post("/api/ai/config", async (request) => {
-    requireAuth(request);
+    requireSuperadmin(request);
     const parsed = AiRuntimeConfigSchema.parse(request.body);
+    localStore.saveProviderCredential({
+      provider: parsed.provider,
+      apiKey: parsed.apiKey,
+      baseUrl: parsed.baseUrl,
+      model: parsed.model,
+    });
     llm.updateDefaultConfig(parsed);
     await llm.refreshHealth();
-    return llm.getPublicSettings();
+    return {
+      ...llm.getPublicSettings(),
+      hints: localStore.getPublicProviderHints(),
+    };
   });
 
   app.post("/api/ai/models", async (request) => {
-    requireAuth(request);
+    requireSuperadmin(request);
     const parsed = FetchModelsBodySchema.parse(request.body);
+    if (parsed.apiKey && parsed.apiKey.trim().length > 0) {
+      localStore.saveProviderCredential({
+        provider: parsed.provider,
+        apiKey: parsed.apiKey,
+        baseUrl: parsed.baseUrl,
+      });
+    }
     return llm.fetchProviderModels(parsed);
   });
 
-  // Glossaries (Protected)
+  // Glossaries (Read for all auth; Write requires Superadmin)
   app.get("/api/glossaries", async (request) => {
     requireAuth(request);
     const q = request.query as { domain?: string; dialect?: string };
@@ -423,14 +820,14 @@ async function main(): Promise<void> {
   });
 
   app.post("/api/glossaries", async (request, reply) => {
-    requireAuth(request);
+    requireSuperadmin(request);
     const body = UpsertGlossaryBodySchema.parse(request.body);
     const saved = await mcp.upsertGlossaryEntry(body);
     reply.code(201);
     return { item: saved };
   });
 
-  // Multi-Format Knowledge Ingestion (Protected)
+  // Multi-Format Knowledge Ingestion (Read for all auth; Write/Delete requires Superadmin)
   app.get("/api/knowledge", async (request) => {
     requireAuth(request);
     const items = await mcp.listKnowledgeSources();
@@ -438,60 +835,93 @@ async function main(): Promise<void> {
   });
 
   app.post("/api/knowledge/ingest", async (request, reply) => {
-    requireAuth(request);
+    requireSuperadmin(request);
     const body = IngestKnowledgeBodySchema.parse(request.body);
-    const result = await mcp.ingestKnowledge(body);
-    reply.code(201);
-    return result;
+    try {
+      const result = await mcp.ingestKnowledge(body);
+      reply.code(201);
+      return result;
+    } catch (err) {
+      throw new AuthHttpError(
+        400,
+        "INVALID_UPLOAD",
+        err instanceof Error ? err.message : "Rejected uploaded file."
+      );
+    }
   });
 
   app.delete("/api/knowledge/:sourceId", async (request) => {
-    requireAuth(request);
+    requireSuperadmin(request);
     const params = request.params as { sourceId: string };
-    const removed = await mcp.deleteKnowledgeSource(params.sourceId);
-    return { sourceId: params.sourceId, removed };
+    const sourceId = assertSafeRouteId(params.sourceId, "sourceId");
+    const removed = await mcp.deleteKnowledgeSource(sourceId);
+    return { sourceId, removed };
   });
 
-  // Persistent User Memory (Protected)
+  // Persistent User Memory (Strict Ownership / IDOR Protected)
   app.get("/api/memories", async (request) => {
-    requireAuth(request);
+    const user = requireAuth(request);
     const q = request.query as { sessionId?: string };
-    const items = await mcp.listMemories(q.sessionId);
-    return { items };
+    const sessionId = q.sessionId
+      ? assertSafeRouteId(q.sessionId, "sessionId")
+      : undefined;
+    if (sessionId) {
+      localStore.assertSessionOwnership(user.id, user.role, sessionId);
+    }
+    const items = await mcp.listMemories(sessionId);
+    return { items: localStore.filterAndOrderUserMemories(user.id, user.role, items) };
   });
 
   app.post("/api/memories", async (request, reply) => {
-    requireAuth(request);
+    const user = requireAuth(request);
     const body = SaveMemoryBodySchema.parse(request.body);
+    localStore.assertSessionOwnership(user.id, user.role, body.sessionId);
     const saved = await mcp.saveMemory(body);
+    if (saved) {
+      localStore.recordMemoryOwner(saved.memory_id, user.id);
+    }
     reply.code(201);
     return { item: saved };
   });
 
+  app.put("/api/memories/reorder", async (request) => {
+    const user = requireAuth(request);
+    const body = ReorderMemoriesBodySchema.parse(request.body);
+    localStore.updateMemoryOrder(user.id, body.orderedIds);
+    return { ok: true };
+  });
+
   app.delete("/api/memories/:memoryId", async (request) => {
-    requireAuth(request);
+    const user = requireAuth(request);
     const params = request.params as { memoryId: string };
-    const removed = await mcp.deleteMemory(params.memoryId);
-    return { memoryId: params.memoryId, removed };
+    const memoryId = assertSafeRouteId(params.memoryId, "memoryId");
+    localStore.assertMemoryOwnership(user.id, user.role, memoryId);
+    const removed = await mcp.deleteMemory(memoryId);
+    localStore.deleteMemoryAcl(memoryId);
+    return { memoryId, removed };
   });
 
   app.get("/api/sessions/:sessionId/turns", async (request) => {
     const user = requireAuth(request);
     const params = request.params as { sessionId: string };
-    const localTurns = localStore.getConversationTurns(user.id, params.sessionId);
+    const sessionId = assertSafeRouteId(params.sessionId, "sessionId");
+    localStore.assertSessionOwnership(user.id, user.role, sessionId);
+    const localTurns = localStore.getConversationTurns(user.id, sessionId);
     if (localTurns.length > 0) {
       return { items: localTurns };
     }
-    const items = await mcp.getSessionTurns(params.sessionId);
+    const items = await mcp.getSessionTurns(sessionId);
     return { items };
   });
 
   app.delete("/api/sessions/:sessionId", async (request) => {
     const user = requireAuth(request);
     const params = request.params as { sessionId: string };
-    localStore.deleteConversationSession(user.id, params.sessionId);
-    const removed = await mcp.purgeSession(params.sessionId);
-    return { sessionId: params.sessionId, removed };
+    const sessionId = assertSafeRouteId(params.sessionId, "sessionId");
+    localStore.assertSessionOwnership(user.id, user.role, sessionId);
+    const removedLocal = localStore.deleteConversationSession(user.id, sessionId);
+    const removed = removedLocal > 0 ? await mcp.purgeSession(sessionId) : 0;
+    return { sessionId, removed };
   });
 
   // Authenticated Bidirectional Real-Time WebSocket
@@ -503,7 +933,7 @@ async function main(): Promise<void> {
         JSON.stringify({
           type: "error",
           code: "UNAUTHORIZED",
-          message: "Please sign in to connect Voice Studio.",
+          message: "Please sign in to connect Voice RAG Bot.",
           recoverable: false,
           timestamp: Date.now(),
         })
@@ -512,6 +942,7 @@ async function main(): Promise<void> {
       return;
     }
 
+    transportManager.getBrowserAdapter().registerBrowserSession(1);
     const session = new VoiceSessionOrchestrator(socket, {
       config,
       asr,
@@ -521,6 +952,8 @@ async function main(): Promise<void> {
       tts,
       localStore,
       userId: user.id,
+      userRole: user.role,
+      getTransportHealth: () => transportManager.healthCheck(),
     });
 
     void session.sendSystemStatus();
@@ -530,11 +963,13 @@ async function main(): Promise<void> {
     });
 
     socket.on("close", () => {
+      transportManager.getBrowserAdapter().registerBrowserSession(-1);
       session.dispose();
     });
   });
 
   const shutdown = async () => {
+    await transportManager.stop();
     await app.close();
     await mcp.close();
     localStore.close();

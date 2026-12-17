@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { LangCode } from "@voice-rag/shared";
+import type { InteractionMode, LangCode } from "@voice-rag/shared";
+import { TextSwap } from "./MotionPrimitives.js";
 
 export type VisualizerMode = "spectrum" | "orb" | "waveform";
 
@@ -11,33 +12,24 @@ interface AudioVisualizerProps {
   micActive: boolean;
   vadSpeaking: boolean;
   ttsPlaying: boolean;
+  interactionMode?: InteractionMode;
   activeLang: LangCode;
   theme: "dark" | "light";
   fallbackRms: number;
   footer?: ReactNode;
 }
 
-const LANG_PALETTE: Record<
-  LangCode,
-  { lightPrimary: string; lightSecondary: string; darkPrimary: string; darkSecondary: string }
-> = {
-  sin_Sinh: {
-    lightPrimary: "#2c5277",
-    lightSecondary: "#5d7294",
-    darkPrimary: "#7ab5ee",
-    darkSecondary: "#a7d0f8",
+/* Single cohesive Hue 212 slate-blue tonal range across all states */
+const HUE_212_SHADES = {
+  light: {
+    primary: "#2b5278",
+    secondary: "#5b799b",
+    softRing: "#9eb6d1",
   },
-  tam_Taml: {
-    lightPrimary: "#325c74",
-    lightSecondary: "#617c98",
-    darkPrimary: "#83c5be",
-    darkSecondary: "#b0e0da",
-  },
-  eng_Latn: {
-    lightPrimary: "#3b5284",
-    lightSecondary: "#687aa6",
-    darkPrimary: "#9bb1f4",
-    darkSecondary: "#c4d1fa",
+  dark: {
+    primary: "#89bcf0",
+    secondary: "#5b93cc",
+    softRing: "#3e6288",
   },
 };
 
@@ -46,7 +38,7 @@ export function AudioVisualizer({
   micActive,
   vadSpeaking,
   ttsPlaying,
-  activeLang,
+  interactionMode = "conversation",
   theme,
   fallbackRms,
   footer,
@@ -115,8 +107,11 @@ export function AudioVisualizer({
         mids = mids / (24 * 255);
         highs = highs / (64 * 255);
       } else {
-        // Gentle reactive wireframe-style dual-pulse motion when idle or server-RMS driven
-        const synth = vadSpeaking ? Math.min(1, Math.max(0.25, fallbackRms * 6)) : micActive ? 0.12 : 0.04;
+        const synth = vadSpeaking
+          ? Math.min(1, Math.max(0.25, fallbackRms * 6))
+          : micActive
+            ? 0.14
+            : 0.04;
         bass = synth * 0.68 + (Math.sin(phase * 1.15) * 0.5 + 0.5) * 0.08;
         mids = synth * 0.55 + (Math.cos(phase * 0.9) * 0.5 + 0.5) * 0.06;
         highs = synth * 0.4 + 0.03;
@@ -139,24 +134,9 @@ export function AudioVisualizer({
       beatImpulse = isBeat ? 1.0 : beatImpulse * 0.88;
       phase += 0.032 + bass * 0.09;
 
-      const langColors = LANG_PALETTE[activeLang];
-      const primary = ttsPlaying
-        ? theme === "dark"
-          ? "#8cbef2"
-          : "#2c5277"
-        : theme === "dark"
-          ? langColors.darkPrimary
-          : langColors.lightPrimary;
-      const secondary = ttsPlaying
-        ? theme === "dark"
-          ? "#b8d7f9"
-          : "#5b6e91"
-        : theme === "dark"
-          ? langColors.darkSecondary
-          : langColors.lightSecondary;
+      const palette = theme === "dark" ? HUE_212_SHADES.dark : HUE_212_SHADES.light;
 
       if (mode === "spectrum") {
-        // Material capsule equalizer bars matching wireframe silhouette
         const barCount = 34;
         const padX = w * 0.06;
         const usableW = w - padX * 2;
@@ -178,46 +158,44 @@ export function AudioVisualizer({
           );
           const x = padX + i * step + (step - bw) * 0.5;
           const grad = ctx.createLinearGradient(0, centerY - barH / 2, 0, centerY + barH / 2);
-          grad.addColorStop(0, secondary);
-          grad.addColorStop(0.5, primary);
-          grad.addColorStop(1, secondary);
+          grad.addColorStop(0, palette.secondary);
+          grad.addColorStop(0.5, palette.primary);
+          grad.addColorStop(1, palette.secondary);
           ctx.fillStyle = grad;
           ctx.beginPath();
           ctx.roundRect(x, centerY - barH / 2, bw, barH, bw * 0.5);
           ctx.fill();
         }
       } else if (mode === "orb") {
+        // Crisp geometric orb & concentric vector stroke rings (no blurry background halo)
         const cx = w / 2;
         const cy = h / 2;
-        const baseR = Math.min(w, h) * 0.22;
-        const r = baseR * (1 + bass * 0.42 + beatImpulse * 0.16);
+        const baseR = Math.min(w, h) * 0.2;
+        const r = baseR * (1 + bass * 0.4 + beatImpulse * 0.14);
 
-        const grad = ctx.createRadialGradient(cx, cy, r * 0.2, cx, cy, r * 2.2);
-        grad.addColorStop(0, `${secondary}77`);
-        grad.addColorStop(0.55, `${primary}28`);
-        grad.addColorStop(1, "transparent");
-        ctx.fillStyle = grad;
+        ctx.strokeStyle = palette.softRing;
+        ctx.lineWidth = 1.6 * dpr;
         ctx.beginPath();
-        ctx.arc(cx, cy, r * 2.2, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.arc(cx, cy, r * 1.45, 0, Math.PI * 2);
+        ctx.stroke();
 
         const bars = 40;
         ctx.lineCap = "round";
         for (let i = 0; i < bars; i++) {
           const angle = (i / bars) * Math.PI * 2 + phase * 0.25;
-          const mag = (freqBuf[i % 40]! / 255) * (baseR * 0.95);
-          ctx.strokeStyle = i % 2 === 0 ? secondary : primary;
+          const mag = (freqBuf[i % 40]! / 255) * (baseR * 0.9);
+          ctx.strokeStyle = i % 2 === 0 ? palette.secondary : palette.primary;
           ctx.lineWidth = 3 * dpr;
           ctx.beginPath();
-          ctx.moveTo(cx + Math.cos(angle) * (r * 0.9), cy + Math.sin(angle) * (r * 0.9));
+          ctx.moveTo(cx + Math.cos(angle) * (r * 0.92), cy + Math.sin(angle) * (r * 0.92));
           ctx.lineTo(
-            cx + Math.cos(angle) * (r * 0.96 + mag),
-            cy + Math.sin(angle) * (r * 0.96 + mag)
+            cx + Math.cos(angle) * (r * 0.98 + mag),
+            cy + Math.sin(angle) * (r * 0.98 + mag)
           );
           ctx.stroke();
         }
 
-        ctx.fillStyle = primary;
+        ctx.fillStyle = palette.primary;
         ctx.beginPath();
         ctx.arc(cx, cy, r * 0.72, 0, Math.PI * 2);
         ctx.fill();
@@ -225,7 +203,7 @@ export function AudioVisualizer({
         for (let layer = 0; layer < 2; layer++) {
           ctx.beginPath();
           ctx.lineWidth = (layer === 0 ? 3 : 1.8) * dpr;
-          ctx.strokeStyle = layer === 0 ? primary : `${secondary}99`;
+          ctx.strokeStyle = layer === 0 ? palette.primary : palette.softRing;
           for (let i = 0; i < timeBuf.length; i++) {
             const x = (i / (timeBuf.length - 1)) * w;
             const norm = (timeBuf[i]! - 128) / 128;
@@ -258,32 +236,33 @@ export function AudioVisualizer({
 
     rafId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(rafId);
-  }, [getAnalysers, micActive, vadSpeaking, ttsPlaying, activeLang, theme, fallbackRms, mode]);
+  }, [getAnalysers, micActive, vadSpeaking, ttsPlaying, theme, fallbackRms, mode]);
 
   const statusText = ttsPlaying
-    ? "AI Voice · Synthesizing"
+    ? micActive
+      ? "AI Speaking (Speak to Interrupt)"
+      : "AI Voice Playback"
     : micActive
       ? vadSpeaking
-        ? "User Voice · Reactive Beat"
-        : "Mic Armed · Listening"
-      : "AI Voice · Reactive Beat";
+        ? "Hearing Your Voice"
+        : interactionMode === "conversation"
+          ? "Live Conversation Listening"
+          : "Microphone Listening"
+      : "Voice Reactive Visualizer";
 
   return (
     <div className="visualizer-card">
       <div className="visualizer-header">
         <div className="visualizer-status">
-          <span
-            className={`pulse-dot ${
-              ttsPlaying ? "ai" : micActive && vadSpeaking ? "speaking" : micActive ? "armed" : ""
-            }`}
-          />
-          <span>{statusText}</span>
-          {bands.beat && <span className="m3-badge primary">BEAT</span>}
+          <span className={`m3-badge ${ttsPlaying || vadSpeaking ? "primary" : ""}`}>
+            <TextSwap text={statusText} />
+          </span>
+          {bands.beat && <span className="m3-badge active-pill num-pop">BEAT</span>}
         </div>
 
         <div className="visualizer-controls">
           <span className="pcm-label mono">
-            16kHz PCM{micActive || ttsPlaying ? ` · B:${bands.bass}%` : ""}
+            16kHz PCM{micActive || ttsPlaying ? ` Bass ${bands.bass}%` : ""}
           </span>
           <div className="m3-segmented compact">
             {(

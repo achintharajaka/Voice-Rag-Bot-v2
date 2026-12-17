@@ -3,7 +3,12 @@ dist/
 build/
 .turbo/
 .env
+.env.*
+!.env.example
 *.local
+*.db
+*.sqlite
+*.sqlite3
 models/
 !models/.gitkeep
 data/

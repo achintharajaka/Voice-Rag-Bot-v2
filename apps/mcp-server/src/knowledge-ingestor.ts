@@ -105,13 +105,84 @@ function tryExtractGlossaryFromRecord(
   return null;
 }
 
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB hard ceiling
+
+export function sanitizeSourceName(rawName: string): string {
+  const base = path.basename(rawName || "unnamed.txt");
+  return base.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 180) || "unnamed.txt";
+}
+
+function validateUploadContent(
+  sourceType: KnowledgeSourceType,
+  buffer?: Buffer,
+  textContent?: string
+): void {
+  if (buffer) {
+    if (buffer.byteLength === 0) {
+      throw new Error("Uploaded file is empty.");
+    }
+    if (buffer.byteLength > MAX_UPLOAD_BYTES) {
+      throw new Error("Uploaded file exceeds the 15 MB limit.");
+    }
+
+    // Block executable binaries masquerading as documents/text
+    if (
+      (buffer.byteLength >= 2 && buffer[0] === 0x4d && buffer[1] === 0x5a) || // MZ (PE/EXE/DLL)
+      (buffer.byteLength >= 4 &&
+        buffer[0] === 0x7f &&
+        buffer[1] === 0x45 &&
+        buffer[2] === 0x4c &&
+        buffer[3] === 0x46) || // ELF
+      (buffer.byteLength >= 4 &&
+        ((buffer[0] === 0xfe && buffer[1] === 0xed && buffer[2] === 0xfa && (buffer[3] === 0xce || buffer[3] === 0xcf)) ||
+          (buffer[0] === 0xcf && buffer[1] === 0xfa && buffer[2] === 0xed && buffer[3] === 0xfe)))
+    ) {
+      throw new Error("Executable binary uploads are blocked for security.");
+    }
+
+    if (sourceType === "pdf") {
+      if (buffer.subarray(0, 5).toString("ascii") !== "%PDF-") {
+        throw new Error("Invalid PDF file signature (expected %PDF- header).");
+      }
+    } else if (sourceType === "sqlite") {
+      if (buffer.subarray(0, 15).toString("ascii") !== "SQLite format 3") {
+        throw new Error("Invalid SQLite database header.");
+      }
+    } else if (sourceType === "docx" || sourceType === "excel") {
+      const isZip =
+        buffer.byteLength >= 4 &&
+        buffer[0] === 0x50 &&
+        buffer[1] === 0x4b &&
+        (buffer[2] === 0x03 || buffer[2] === 0x05);
+      const isOle =
+        buffer.byteLength >= 4 &&
+        buffer[0] === 0xd0 &&
+        buffer[1] === 0xcf &&
+        buffer[2] === 0x11 &&
+        buffer[3] === 0xe0;
+      if (!isZip && !isOle) {
+        throw new Error(`Invalid ${sourceType.toUpperCase()} archive signature.`);
+      }
+    } else {
+      // Text-based files must not contain binary NUL bytes
+      if (buffer.includes(0x00)) {
+        throw new Error(`Binary content cannot be uploaded as ${sourceType}.`);
+      }
+    }
+  } else if (textContent !== undefined && textContent.includes("\x00")) {
+    throw new Error("Text input contains invalid NUL bytes.");
+  }
+}
+
 export async function parseKnowledgeInput(params: {
   sourceName: string;
   sourceType?: KnowledgeSourceType;
   textContent?: string;
   buffer?: Buffer;
 }): Promise<IngestedKnowledgePayload> {
-  const sourceType = inferSourceType(params.sourceName, params.sourceType);
+  const safeName = sanitizeSourceName(params.sourceName);
+  const sourceType = inferSourceType(safeName, params.sourceType);
+  validateUploadContent(sourceType, params.buffer, params.textContent);
   const glossaryCandidates: ExtractedGlossaryCandidate[] = [];
 
   if (sourceType === "pdf") {

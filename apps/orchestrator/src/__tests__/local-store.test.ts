@@ -136,4 +136,125 @@ describe("LocalPersistenceStore Auth & Conversation Persistence", () => {
       store.close();
     }
   });
+
+  it("enforces login rate limiting, XSS display-name rejection, IDOR ACLs, and encrypted API keys", async () => {
+    const dbPath = await makeDbPath();
+    const store = new LocalPersistenceStore(dbPath, { authSecret: "unit-test-secret" });
+    try {
+      // XSS script in display name rejected (#11)
+      expect(() =>
+        store.signupWithEmail({
+          email: "xss@example.com",
+          password: "Password123!",
+          displayName: "<script>alert(1)</script>",
+        })
+      ).toThrow(AuthHttpError);
+
+      // Login brute-force rate limit triggers 429 on 6th attempt (#9)
+      for (let i = 0; i < 5; i++) {
+        expect(() => store.loginWithEmail("superadmin@rag.lk", "badpass", "10.0.0.1")).toThrow(
+          AuthHttpError
+        );
+      }
+      try {
+        store.loginWithEmail("superadmin@rag.lk", "badpass", "10.0.0.1");
+        throw new Error("Expected 429 rate limit");
+      } catch (err) {
+        expect((err as AuthHttpError).statusCode).toBe(429);
+      }
+
+      // Encrypted server-side API key vault masks key in public hints (#3)
+      store.saveProviderCredential({
+        provider: "gemini",
+        apiKey: "AIzaSyTestSecretKey12345678",
+        model: "gemini-2.5-flash",
+      });
+      const hints = store.getPublicProviderHints();
+      expect(hints.gemini?.hasKey).toBe(true);
+      expect(hints.gemini?.maskedHint).toBe("AIza••••5678");
+      expect(JSON.stringify(hints)).not.toContain("AIzaSyTestSecretKey12345678");
+      expect(store.getDecryptedProviderKeys().gemini).toBe("AIzaSyTestSecretKey12345678");
+
+      // IDOR ownership check blocks another user from reading/deleting another user's session or memory (#2)
+      const alice = store.signupWithEmail({ email: "alice@example.com", password: "Password1!" });
+      const bob = store.signupWithEmail({ email: "bob@example.com", password: "Password1!" });
+      store.saveConversationTurn({
+        turnId: "t-alice",
+        sessionId: "sess-alice-1",
+        userId: alice.user.id,
+        srcLang: "eng_Latn",
+        tgtLang: "sin_Sinh",
+        sourceText: "Hello",
+        confidence: 1,
+        targetText: "ආයුබෝවන්",
+        appliedGlossaries: [],
+        appliedKnowledge: [],
+        appliedMemories: [],
+        timestamp: Date.now(),
+      });
+      store.recordMemoryOwner("mem_alice_1", alice.user.id);
+
+      expect(() =>
+        store.assertSessionOwnership(bob.user.id, bob.user.role, "sess-alice-1")
+      ).toThrow(AuthHttpError);
+      expect(() =>
+        store.assertMemoryOwnership(bob.user.id, bob.user.role, "mem_alice_1")
+      ).toThrow(AuthHttpError);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("encrypts SIP password and LiveKit secret with AES-256-GCM in SQLite and persists voice transport config", async () => {
+    const dbPath = await makeDbPath();
+    const defaults = {
+      transport: "livekit" as const,
+      livekitUrl: "ws://127.0.0.1:7880",
+      livekitApiKey: "devkey",
+      livekitApiSecret: "secret",
+      sipPort: 5060,
+      sipRtpPortRange: "10000-20000",
+      pbxSipDomain: "",
+      pbxSipUsername: "",
+      pbxSipPassword: "",
+      pbxFallbackExtension: "100",
+      pipecatUrl: "ws://127.0.0.1:8765",
+      jambonzWsUrl: "ws://127.0.0.1:3001",
+      codecPreference: "opus" as const,
+    };
+
+    const store = new LocalPersistenceStore(dbPath, { authSecret: "unit-test-secret" });
+    try {
+      const saved = store.saveVoiceTransportConfig(
+        {
+          transport: "jambonz",
+          pbxSipDomain: "pbx.hospital.lk",
+          pbxSipUsername: "trunk01",
+          pbxSipPassword: "SuperSecretSipPassword!99",
+          livekitApiSecret: "MyLiveKitSecret1234",
+          pbxFallbackExtension: "205",
+        },
+        defaults
+      );
+      expect(saved.pub.transport).toBe("jambonz");
+      expect(saved.pub.hasPbxPassword).toBe(true);
+      expect(saved.pub.hasLivekitSecret).toBe(true);
+      expect(JSON.stringify(saved.pub)).not.toContain("SuperSecretSipPassword!99");
+      expect(JSON.stringify(saved.pub)).not.toContain("MyLiveKitSecret1234");
+    } finally {
+      store.close();
+    }
+
+    const reopened = new LocalPersistenceStore(dbPath, { authSecret: "unit-test-secret" });
+    try {
+      const loaded = reopened.getVoiceTransportConfig(defaults);
+      expect(loaded.runtime.transport).toBe("jambonz");
+      expect(loaded.runtime.pbxSipDomain).toBe("pbx.hospital.lk");
+      expect(loaded.runtime.pbxSipPassword).toBe("SuperSecretSipPassword!99");
+      expect(loaded.runtime.livekitApiSecret).toBe("MyLiveKitSecret1234");
+      expect(loaded.runtime.pbxFallbackExtension).toBe("205");
+    } finally {
+      reopened.close();
+    }
+  });
 });

@@ -4,11 +4,12 @@ import {
   KeyRound,
   LogOut,
   Mail,
-  Sparkles,
+  RefreshCw,
   Trash2,
   X,
 } from "lucide-react";
 import type { AuthUser } from "@voice-rag/shared";
+import { AnimatedCheckbox, SuccessCheck } from "./MotionPrimitives.js";
 
 interface AccountModalProps {
   user: AuthUser;
@@ -18,8 +19,14 @@ interface AccountModalProps {
   docCount: number;
   memoryCount: number;
   onClose: () => void;
-  onUpdateEmail: (newEmail: string, currentPassword?: string) => Promise<{ ok: boolean; message: string }>;
-  onChangePassword: (currentPassword: string | undefined, newPassword: string) => Promise<{ ok: boolean; message: string }>;
+  onUpdateEmail: (
+    newEmail: string,
+    currentPassword?: string
+  ) => Promise<{ ok: boolean; message: string }>;
+  onChangePassword: (
+    currentPassword: string | undefined,
+    newPassword: string
+  ) => Promise<{ ok: boolean; message: string }>;
   onClearAllData: () => Promise<void>;
   onLogout: () => Promise<void>;
 }
@@ -100,7 +107,12 @@ export function AccountModal({
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Account and Local Data Settings">
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Account and Local Data Settings"
+    >
       <div className="m3-card account-modal">
         <div className="card-header-row">
           <div>
@@ -109,7 +121,7 @@ export function AccountModal({
               <span className="m3-badge primary">{user.email}</span>
               <span className="m3-badge">{user.role}</span>
               <span className="m3-badge ok">
-                {user.authProvider === "gmail" ? "Gmail Account" : "Local Email"}
+                {user.authProvider === "gmail" ? "Gmail Account" : "Local Account"}
               </span>
             </div>
           </div>
@@ -124,13 +136,11 @@ export function AccountModal({
         </div>
 
         {/* Change Email */}
-        <form className="m3-tonal-card" onSubmit={handleSaveEmail}>
-          <div className="card-header-row">
-            <strong style={{ fontSize: "0.9rem" }}>
-              <Mail size={14} style={{ verticalAlign: "middle", marginRight: 6 }} />
-              Change Email Address
-            </strong>
-          </div>
+        <form className="m3-section-block" onSubmit={handleSaveEmail}>
+          <strong style={{ fontSize: "0.92rem" }}>
+            <Mail size={14} style={{ verticalAlign: "middle", marginRight: 6 }} />
+            Change Email Address
+          </strong>
           <div className="two-col-fields">
             <div className="m3-field">
               <label>New Email</label>
@@ -143,13 +153,13 @@ export function AccountModal({
               />
             </div>
             <div className="m3-field">
-              <label>Current Password (if set)</label>
+              <label>Current Password (required if set)</label>
               <input
                 type="password"
                 className="m3-input"
                 value={emailPassword}
                 onChange={(e) => setEmailPassword(e.target.value)}
-                placeholder="Required for local accounts"
+                placeholder="Verify password"
               />
             </div>
           </div>
@@ -157,19 +167,20 @@ export function AccountModal({
             <div>
               {emailStatus && (
                 <span className={`m3-badge ${emailStatus.ok ? "ok" : "err"}`}>
+                  {emailStatus.ok && <SuccessCheck size={15} />}
                   {emailStatus.msg}
                 </span>
               )}
             </div>
             <button type="submit" className="m3-btn tonal" disabled={savingEmail}>
-              {savingEmail ? "Updating…" : "Update Email"}
+              {savingEmail ? "Updating" : "Save Email"}
             </button>
           </div>
         </form>
 
         {/* Change Password */}
-        <form className="m3-tonal-card" onSubmit={handleSavePassword}>
-          <strong style={{ fontSize: "0.9rem" }}>
+        <form className="m3-section-block" onSubmit={handleSavePassword}>
+          <strong style={{ fontSize: "0.92rem" }}>
             <KeyRound size={14} style={{ verticalAlign: "middle", marginRight: 6 }} />
             Change Password
           </strong>
@@ -181,7 +192,7 @@ export function AccountModal({
                 className="m3-input"
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
-                placeholder={user.authProvider === "gmail" ? "Optional if none" : "Current"}
+                placeholder={user.authProvider === "gmail" ? "Optional if unset" : "Current"}
               />
             </div>
             <div className="m3-field">
@@ -213,56 +224,48 @@ export function AccountModal({
             <div>
               {pwdStatus && (
                 <span className={`m3-badge ${pwdStatus.ok ? "ok" : "err"}`}>
+                  {pwdStatus.ok && <SuccessCheck size={15} />}
                   {pwdStatus.msg}
                 </span>
               )}
             </div>
             <button type="submit" className="m3-btn tonal" disabled={savingPwd}>
-              {savingPwd ? "Updating…" : "Update Password"}
+              {savingPwd ? "Updating" : "Save Password"}
             </button>
           </div>
         </form>
 
-        {/* Self-Updating RAG & Clear All Local Data */}
-        <div className="m3-tonal-card">
+        {/* Self-Updating Local Storage & Clear All Data */}
+        <div className="m3-section-block">
           <div className="card-header-row">
             <div>
-              <strong style={{ fontSize: "0.9rem" }}>
-                <Sparkles size={14} style={{ verticalAlign: "middle", marginRight: 6 }} />
+              <strong style={{ fontSize: "0.92rem" }}>
+                <RefreshCw size={14} style={{ verticalAlign: "middle", marginRight: 6 }} />
                 Self-Updating Local Knowledge
               </strong>
               <p className="section-caption">
-                Automatically learns terminology pairs and preferences from conversations into
-                OpenViking.
+                Automatically learns facts, preferences, and terminology pairs into your active memory engine.
               </p>
             </div>
-            <button
-              type="button"
-              className={`m3-btn ${autoLearnEnabled ? "tonal" : ""}`}
-              onClick={onToggleAutoLearn}
-            >
-              {autoLearnEnabled ? "Self-Update On" : "Paused"}
-            </button>
+            <AnimatedCheckbox
+              checked={autoLearnEnabled}
+              onChange={() => onToggleAutoLearn()}
+              label={autoLearnEnabled ? "Enabled" : "Paused"}
+            />
           </div>
 
-          <div
-            style={{
-              borderTop: "1px solid var(--md-outline-variant)",
-              paddingTop: 12,
-              display: "flex",
-              flexWrap: "wrap",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 10,
-            }}
-          >
+          <div className="m3-divider" />
+
+          <div className="card-header-row">
             <div>
-              <div style={{ fontWeight: 700, fontSize: "0.86rem", color: "var(--md-error)" }}>
+              <div style={{ fontWeight: 700, fontSize: "0.86rem", color: "var(--md-danger)" }}>
                 <AlertTriangle size={14} style={{ verticalAlign: "middle", marginRight: 5 }} />
-                Local Data ({sessionCount} conversations · {docCount} docs · {memoryCount} memories)
+                Saved Data ({sessionCount} conversations, {docCount} docs, {memoryCount} memories)
               </div>
-              <div style={{ fontSize: "0.76rem", color: "var(--md-on-surface-variant)" }}>
-                Permanently erase all saved conversations, RAG documents, and learned memories.
+              <div className="section-caption">
+                {user.role === "superadmin"
+                  ? "Permanently clear all saved conversations, RAG documents, and memories."
+                  : "Permanently clear all your saved conversations and personal memories."}
               </div>
             </div>
 
@@ -290,7 +293,7 @@ export function AccountModal({
                   onClick={() => void handleConfirmClearAll()}
                   disabled={erasing}
                 >
-                  {erasing ? "Clearing…" : "Confirm Erase All"}
+                  {erasing ? "Erasing" : "Erase Permanently"}
                 </button>
               </div>
             )}
@@ -298,8 +301,8 @@ export function AccountModal({
         </div>
 
         <div className="card-header-row">
-          <span style={{ fontSize: "0.76rem", color: "var(--md-on-surface-variant)" }}>
-            Conversations &amp; credentials stored locally in SQLite + OpenViking LanceDB.
+          <span style={{ fontSize: "0.8rem", color: "var(--md-on-surface-variant)" }}>
+            Conversations and encrypted keys are persisted locally in SQLite.
           </span>
           <button type="button" className="m3-btn" onClick={() => void onLogout()}>
             <LogOut size={15} /> Sign Out

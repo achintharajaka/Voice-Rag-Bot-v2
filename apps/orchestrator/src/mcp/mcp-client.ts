@@ -11,6 +11,10 @@ import type {
   KnowledgeDocumentSummary,
   KnowledgeSourceType,
   LangCode,
+  MemoryEngineId,
+  MemoryEngineInsights,
+  MemoryEngineMode,
+  MemoryEngineRuntimeConfig,
   MemoryRecord,
   RetrieveContextInput,
   RetrieveContextResult,
@@ -40,7 +44,11 @@ export class OpenVikingMcpClient {
 
   constructor(
     private readonly serverEntryPath: string,
-    private readonly httpUrl?: string
+    private readonly httpUrl?: string,
+    private readonly orchestratorBridge?: {
+      internalUrl: string;
+      internalToken: string;
+    }
   ) {}
 
   async connect(): Promise<void> {
@@ -67,6 +75,12 @@ export class OpenVikingMcpClient {
           env: {
             ...process.env,
             MCP_TRANSPORT: "stdio",
+            ...(this.orchestratorBridge
+              ? {
+                  ORCHESTRATOR_INTERNAL_URL: this.orchestratorBridge.internalUrl,
+                  ORCHESTRATOR_INTERNAL_TOKEN: this.orchestratorBridge.internalToken,
+                }
+              : {}),
           },
         });
         await client.connect(transport);
@@ -274,6 +288,74 @@ export class OpenVikingMcpClient {
         removedDocuments: 0,
         removedMemories: 0,
         removedCustomGlossaries: 0,
+      }
+    );
+  }
+
+  async getMemoryEngineStatus(): Promise<{
+    engine: MemoryEngineId;
+    mode: MemoryEngineMode;
+    externalUrl?: string;
+    externalUrls?: Record<MemoryEngineId, string>;
+    externalConnected: boolean;
+  }> {
+    return this.callJsonTool(
+      "get_memory_engine_status",
+      {},
+      {
+        engine: "openviking",
+        mode: "embedded",
+        externalConnected: true,
+      }
+    );
+  }
+
+  async setMemoryEngine(config: Partial<MemoryEngineRuntimeConfig>): Promise<{
+    engine: MemoryEngineId;
+    mode: MemoryEngineMode;
+    externalUrl?: string;
+    externalUrls?: Record<MemoryEngineId, string>;
+    externalConnected: boolean;
+  }> {
+    return this.callJsonTool(
+      "set_memory_engine",
+      { ...config },
+      {
+        engine: config.engine ?? "openviking",
+        mode: config.mode ?? "embedded",
+        externalConnected: true,
+      }
+    );
+  }
+
+  async getMemoryEngineInsights(): Promise<MemoryEngineInsights> {
+    return this.callJsonTool(
+      "get_memory_engine_insights",
+      {},
+      {
+        activeEngine: "openviking",
+        mode: "embedded",
+        externalUrl: "http://127.0.0.1:3333",
+        externalConnected: true,
+        hindsightUnits: [],
+        hindsightObservations: [],
+        supermemoryProfile: null,
+      }
+    );
+  }
+
+  async testMemoryEngineConnection(
+    externalUrl?: string,
+    engine?: MemoryEngineId
+  ): Promise<{ ok: boolean; url: string; latencyMs: number; detail: string }> {
+    return this.callJsonTool(
+      "test_memory_engine_connection",
+      { externalUrl, engine },
+      {
+        ok: false,
+        url: externalUrl ?? "",
+        latencyMs: 0,
+        detail: "MCP server offline",
       }
     );
   }

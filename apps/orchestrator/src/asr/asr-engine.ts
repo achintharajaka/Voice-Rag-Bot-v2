@@ -1,10 +1,12 @@
-import { pipeline } from "@huggingface/transformers";
 import {
+  cleanWhisperTranscript,
   detectScript,
   encodeWav16kMono,
-  resolveDefaultTargetLang,
+  resolveTurnTargetLanguage,
   type ChannelMode,
+  type InteractionMode,
   type LangCode,
+  type ReplyLanguageMode,
 } from "@voice-rag/shared";
 
 export interface AsrTranscription {
@@ -112,7 +114,9 @@ export class AsrEngine {
     samples: Float32Array,
     configuredRole: LangCode,
     targetLang: LangCode | undefined,
-    channelMode: ChannelMode
+    channelMode: ChannelMode,
+    interactionMode: InteractionMode = "translate",
+    replyLangMode: ReplyLanguageMode = "auto"
   ): Promise<AsrTranscription | null> {
     const start = performance.now();
     const wavBytes = encodeWav16kMono(samples, 16000);
@@ -120,13 +124,16 @@ export class AsrEngine {
     if (channelMode === "dual") {
       const { url, langTag } = this.getUrlAndLangTag(configuredRole);
       const result = await this.callWhisperCpp(url, wavBytes, langTag);
-      if (result && result.text.trim()) {
-        const tgt =
-          targetLang && targetLang !== configuredRole
-            ? targetLang
-            : resolveDefaultTargetLang(configuredRole);
+      const cleanText = result ? cleanWhisperTranscript(result.text) : "";
+      if (result && cleanText) {
+        const tgt = resolveTurnTargetLanguage({
+          srcLang: configuredRole,
+          configuredTargetLang: targetLang,
+          interactionMode,
+          replyLangMode,
+        });
         return {
-          text: result.text.trim(),
+          text: cleanText,
           srcLang: configuredRole,
           tgtLang: tgt,
           confidence: result.confidence,
@@ -136,7 +143,13 @@ export class AsrEngine {
       }
 
       if (this.enableOnnxFallback) {
-        const fallback = await this.transcribeViaOnnx(samples, configuredRole, targetLang);
+        const fallback = await this.transcribeViaOnnx(
+          samples,
+          configuredRole,
+          targetLang,
+          interactionMode,
+          replyLangMode
+        );
         if (fallback && fallback.text.trim()) {
           return { ...fallback, asrMs: Math.round(performance.now() - start) };
         }
@@ -157,15 +170,18 @@ export class AsrEngine {
       res: { text: string; confidence: number } | null,
       lang: LangCode
     ) => {
-      if (!res || !res.text.trim()) return;
-      const script = detectScript(res.text);
+      const cleaned = res ? cleanWhisperTranscript(res.text) : "";
+      if (!res || !cleaned) return;
+      const script = detectScript(cleaned);
       const bonus = script === lang ? 0.25 : 0;
-      const tgt =
-        targetLang && targetLang !== lang
-          ? targetLang
-          : resolveDefaultTargetLang(lang);
+      const tgt = resolveTurnTargetLanguage({
+        srcLang: lang,
+        configuredTargetLang: targetLang,
+        interactionMode,
+        replyLangMode,
+      });
       candidates.push({
-        text: res.text.trim(),
+        text: cleaned,
         srcLang: lang,
         tgtLang: tgt,
         confidence: Math.min(1, res.confidence + bonus),
@@ -184,7 +200,13 @@ export class AsrEngine {
     }
 
     if (this.enableOnnxFallback) {
-      const fallback = await this.transcribeViaOnnx(samples, configuredRole, targetLang);
+      const fallback = await this.transcribeViaOnnx(
+        samples,
+        configuredRole,
+        targetLang,
+        interactionMode,
+        replyLangMode
+      );
       if (fallback && fallback.text.trim()) {
         return { ...fallback, asrMs: Math.round(performance.now() - start) };
       }
@@ -242,11 +264,14 @@ export class AsrEngine {
   private async transcribeViaOnnx(
     samples: Float32Array,
     role: LangCode,
-    targetLang?: LangCode
+    targetLang?: LangCode,
+    interactionMode: InteractionMode = "translate",
+    replyLangMode: ReplyLanguageMode = "auto"
   ): Promise<Omit<AsrTranscription, "asrMs"> | null> {
     if (!this.onnxFallbackPipe && !this.onnxInitAttempted) {
       this.onnxInitAttempted = true;
       try {
+        const { pipeline } = await import("@huggingface/transformers");
         const pipe = await pipeline(
           "automatic-speech-recognition",
           "Xenova/whisper-small",
@@ -269,13 +294,15 @@ export class AsrEngine {
         language: lang,
         task: "transcribe",
       });
-      const text = (out?.text ?? "").trim();
+      const text = cleanWhisperTranscript(out?.text ?? "");
       if (!text) return null;
       const detected = detectScript(text) ?? role;
-      const tgt =
-        targetLang && targetLang !== detected
-          ? targetLang
-          : resolveDefaultTargetLang(detected);
+      const tgt = resolveTurnTargetLanguage({
+        srcLang: detected,
+        configuredTargetLang: targetLang,
+        interactionMode,
+        replyLangMode,
+      });
       return {
         text,
         srcLang: detected,

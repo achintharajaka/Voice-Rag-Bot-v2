@@ -4,10 +4,11 @@ import {
   Mic,
   Moon,
   ShieldAlert,
-  Sparkles,
+  SlidersHorizontal,
   Sun,
 } from "lucide-react";
 import {
+  MEMORY_ENGINE_CATALOG,
   PROVIDER_CATALOG,
   type AiProviderId,
   type AiRuntimeConfig,
@@ -18,21 +19,33 @@ import {
   type DialectHint,
   type DomainMode,
   type GlossaryRecord,
+  type InteractionMode,
   type KnowledgeDocumentSummary,
   type LangCode,
   type LatencyMetrics,
+  type MemoryEngineId,
+  type MemoryEngineInsights,
+  type MemoryEngineMode,
   type MemoryRecord,
+  type ReplyLanguageMode,
   type SavedConversationTurn,
   type ServerControlEvent,
   type SubsystemHealth,
   type UserPreferences,
   type VoiceGender,
+  type VoiceTransportHealth,
+  type VoiceTransportPublicConfig,
 } from "@voice-rag/shared";
 import { AccountModal } from "./components/AccountModal.js";
 import { AuthScreen } from "./components/AuthScreen.js";
 import { BrandIcon } from "./components/BrandIcon.js";
 import { MemoryView } from "./components/MemoryView.js";
-import { ModelsView } from "./components/ModelsView.js";
+import { ModelsView, type ProviderCredentialHint } from "./components/ModelsView.js";
+import {
+  ConfettiBurst,
+  SkeletonLines,
+  SuccessCheck,
+} from "./components/MotionPrimitives.js";
 import { StudioView } from "./components/StudioView.js";
 import { VoiceWebSocketClient, type SessionSettings } from "./lib/audio-client.js";
 import type { AppTab, ConversationTurn } from "./lib/ui-types.js";
@@ -46,10 +59,10 @@ function createUuid(): string {
   return `sess-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-function readStoredAiConfigs(): {
+// Non-secret UI provider defaults only; API keys remain strictly server-side
+function readStoredAiPrefs(): {
   activeProvider: AiProviderId;
   models: Partial<Record<AiProviderId, string>>;
-  keys: Partial<Record<AiProviderId, string>>;
   baseUrls: Partial<Record<AiProviderId, string>>;
 } {
   try {
@@ -57,7 +70,28 @@ function readStoredAiConfigs(): {
       localStorage.getItem("voicerag.aiSettings.v1") ??
       localStorage.getItem("lankavoice.aiSettings.v1");
     if (raw) {
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw) as {
+        activeProvider?: AiProviderId;
+        models?: Partial<Record<AiProviderId, string>>;
+        baseUrls?: Partial<Record<AiProviderId, string>>;
+        keys?: unknown;
+      };
+      // Scrub legacy keys if any existed in local storage previously
+      if (parsed.keys) {
+        localStorage.setItem(
+          "voicerag.aiSettings.v1",
+          JSON.stringify({
+            activeProvider: parsed.activeProvider ?? "ollama",
+            models: parsed.models ?? {},
+            baseUrls: parsed.baseUrls ?? {},
+          })
+        );
+      }
+      return {
+        activeProvider: parsed.activeProvider ?? "ollama",
+        models: parsed.models ?? {},
+        baseUrls: parsed.baseUrls ?? {},
+      };
     }
   } catch {
     // ignore storage errors
@@ -65,7 +99,6 @@ function readStoredAiConfigs(): {
   return {
     activeProvider: "ollama",
     models: { ollama: PROVIDER_CATALOG.ollama.defaultModels[0] },
-    keys: {},
     baseUrls: {},
   };
 }
@@ -92,6 +125,8 @@ function toConversationTurn(saved: SavedConversationTurn): ConversationTurn {
     confidence: saved.confidence,
     targetText: saved.targetText,
     baselineDraft: saved.baselineDraft,
+    interactionMode: saved.interactionMode,
+    interrupted: saved.interrupted,
     isFinal: true,
     appliedGlossaries: saved.appliedGlossaries ?? [],
     appliedKnowledge: saved.appliedKnowledge ?? [],
@@ -139,7 +174,10 @@ export function App() {
   const [connected, setConnected] = useState(false);
   const [sessionId, setSessionId] = useState<string>(() => createUuid());
   const [savedSessions, setSavedSessions] = useState<ConversationSessionSummary[]>([]);
+  const [loadingSessions, setLoadingSessions] = useState(false);
 
+  const [interactionMode, setInteractionMode] = useState<InteractionMode>("conversation");
+  const [replyLangMode, setReplyLangMode] = useState<ReplyLanguageMode>("auto");
   const [speakerRole, setSpeakerRole] = useState<LangCode>("sin_Sinh");
   const [targetLang, setTargetLang] = useState<LangCode>("tam_Taml");
   const [channelMode, setChannelMode] = useState<ChannelMode>("dual");
@@ -151,6 +189,43 @@ export function App() {
   const [autoLearnEnabled, setAutoLearnEnabled] = useState(true);
   const prefsHydratedRef = useRef(false);
 
+  // Free MIT Memory Engine State (OpenViking | Hindsight | Supermemory)
+  const [memoryEngine, setMemoryEngine] = useState<MemoryEngineId>("openviking");
+  const [memoryEngineMode, setMemoryEngineMode] = useState<MemoryEngineMode>("embedded");
+  const [memoryExternalUrls, setMemoryExternalUrls] = useState<Record<MemoryEngineId, string>>({
+    openviking: MEMORY_ENGINE_CATALOG.openviking.defaultExternalUrl,
+    hindsight: MEMORY_ENGINE_CATALOG.hindsight.defaultExternalUrl,
+    supermemory: MEMORY_ENGINE_CATALOG.supermemory.defaultExternalUrl,
+  });
+  const [memoryCheckMessage, setMemoryCheckMessage] = useState<string | null>(null);
+  const [memoryCheckOk, setMemoryCheckOk] = useState(false);
+  const [memoryInsights, setMemoryInsights] = useState<MemoryEngineInsights | null>(null);
+
+  // Voice Transport & SIP / PBX State
+  const [voiceTransportConfig, setVoiceTransportConfig] =
+    useState<VoiceTransportPublicConfig>({
+      transport: "livekit",
+      livekitUrl: "ws://127.0.0.1:7880",
+      livekitApiKey: "devkey",
+      hasLivekitSecret: true,
+      livekitSecretHint: "••••••••",
+      sipPort: 5060,
+      sipRtpPortRange: "10000-20000",
+      pbxSipDomain: "",
+      pbxSipUsername: "",
+      hasPbxPassword: false,
+      pbxPasswordHint: "",
+      pbxFallbackExtension: "100",
+      pipecatUrl: "ws://127.0.0.1:8765",
+      jambonzWsUrl: "ws://127.0.0.1:3001",
+      codecPreference: "opus",
+    });
+  const [voiceTransportHealth, setVoiceTransportHealth] =
+    useState<VoiceTransportHealth | null>(null);
+  const [transportCheckMessage, setTransportCheckMessage] = useState<string | null>(null);
+  const [transportCheckOk, setTransportCheckOk] = useState(false);
+  const [testingTransport, setTestingTransport] = useState(false);
+
   const [micActive, setMicActive] = useState(false);
   const [vadSpeaking, setVadSpeaking] = useState(false);
   const [vadRms, setVadRms] = useState(0);
@@ -161,26 +236,28 @@ export function App() {
   const [health, setHealth] = useState<SubsystemHealth | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [statusToast, setStatusToast] = useState<string | null>(null);
+  const [confettiKey, setConfettiKey] = useState(0);
 
-  // Multi-provider AI state
-  const storedAi = useMemo(() => readStoredAiConfigs(), []);
+  // Non-secret Multi-Provider AI UI State (Keys held server-side only)
+  const storedAi = useMemo(() => readStoredAiPrefs(), []);
   const [aiProvider, setAiProvider] = useState<AiProviderId>(storedAi.activeProvider);
   const [providerModelsMap, setProviderModelsMap] = useState<
     Partial<Record<AiProviderId, string>>
   >(storedAi.models);
-  const [providerKeysMap, setProviderKeysMap] = useState<
-    Partial<Record<AiProviderId, string>>
-  >(storedAi.keys);
   const [providerBaseUrlsMap, setProviderBaseUrlsMap] = useState<
     Partial<Record<AiProviderId, string>>
   >(storedAi.baseUrls);
+  const [providerHints, setProviderHints] = useState<
+    Partial<Record<AiProviderId, ProviderCredentialHint>>
+  >({});
   const [availableModels, setAvailableModels] = useState<string[]>(
     PROVIDER_CATALOG[storedAi.activeProvider].defaultModels
   );
   const [fetchingModels, setFetchingModels] = useState(false);
   const [aiCheckMessage, setAiCheckMessage] = useState<string | null>(null);
+  const [aiCheckSuccess, setAiCheckSuccess] = useState(false);
 
-  // Knowledge, Memory & Glossaries state
+  // Knowledge, Memory and Glossaries
   const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDocumentSummary[]>([]);
   const [memories, setMemories] = useState<MemoryRecord[]>([]);
   const [glossaries, setGlossaries] = useState<GlossaryRecord[]>([]);
@@ -195,12 +272,11 @@ export function App() {
     () => ({
       provider: aiProvider,
       model: activeAiModel,
-      apiKey: providerKeysMap[aiProvider] || undefined,
       baseUrl:
         providerBaseUrlsMap[aiProvider] || PROVIDER_CATALOG[aiProvider].defaultBaseUrl,
       temperature: 0.1,
     }),
-    [aiProvider, activeAiModel, providerKeysMap, providerBaseUrlsMap]
+    [aiProvider, activeAiModel, providerBaseUrlsMap]
   );
 
   useEffect(() => {
@@ -210,18 +286,19 @@ export function App() {
         JSON.stringify({
           activeProvider: aiProvider,
           models: providerModelsMap,
-          keys: providerKeysMap,
           baseUrls: providerBaseUrlsMap,
         })
       );
     } catch {
       // ignore storage errors
     }
-  }, [aiProvider, providerModelsMap, providerKeysMap, providerBaseUrlsMap]);
+  }, [aiProvider, providerModelsMap, providerBaseUrlsMap]);
 
   const sessionConfig: SessionSettings = useMemo(
     () => ({
       sessionId,
+      interactionMode,
+      replyLangMode,
       speakerRole,
       targetLang,
       channelMode,
@@ -230,10 +307,12 @@ export function App() {
       voiceGender,
       ttsEnabled,
       autoLearnEnabled,
-      aiConfig: activeAiConfig,
+      aiConfig: authUser?.role === "superadmin" ? activeAiConfig : undefined,
     }),
     [
       sessionId,
+      interactionMode,
+      replyLangMode,
       speakerRole,
       targetLang,
       channelMode,
@@ -242,14 +321,18 @@ export function App() {
       voiceGender,
       ttsEnabled,
       autoLearnEnabled,
+      authUser?.role,
       activeAiConfig,
     ]
   );
   const latestSessionConfigRef = useRef(sessionConfig);
   latestSessionConfigRef.current = sessionConfig;
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, celebrate = false) => {
     setStatusToast(msg);
+    if (celebrate) {
+      setConfettiKey((k) => k + 1);
+    }
     window.setTimeout(() => setStatusToast(null), 3000);
   }, []);
 
@@ -261,6 +344,7 @@ export function App() {
     setShowAccountModal(false);
     setTurns([]);
     setSavedSessions([]);
+    setProviderHints({});
     prefsHydratedRef.current = false;
   }, []);
 
@@ -279,7 +363,7 @@ export function App() {
     [authToken, clearAuthState]
   );
 
-  // Verify stored token or handle Google OAuth callback params on startup
+  // Verify token / handle Google OAuth callback query on initial load
   useEffect(() => {
     let active = true;
     const bootstrapAuth = async () => {
@@ -326,7 +410,7 @@ export function App() {
           }
         }
       } catch {
-        // orchestrator offline yet; let retry on login
+        // backend unavailable
       } finally {
         if (active) setAuthChecking(false);
       }
@@ -345,31 +429,37 @@ export function App() {
     setGoogleOAuthEnabled(session.googleOAuthEnabled);
     setInitialAuthError(null);
     setBannerError(null);
-    showToast(`Signed in as ${session.user.email}`);
+    showToast(`Signed in as ${session.user.email}`, true);
   };
 
-  const loadConversations = useCallback(async (restoreLatest = false) => {
-    try {
-      const res = await authFetch("/api/conversations");
-      if (!res.ok) return;
-      const data = (await res.json()) as { sessions: ConversationSessionSummary[] };
-      const list = data.sessions ?? [];
-      setSavedSessions(list);
-      if (restoreLatest && list.length > 0) {
-        const latest = list[0]!;
-        const turnsRes = await authFetch(`/api/conversations/${latest.sessionId}`);
-        if (turnsRes.ok) {
-          const tData = (await turnsRes.json()) as { turns: SavedConversationTurn[] };
-          setSessionId(latest.sessionId);
-          setSpeakerRole(latest.srcLang);
-          setTargetLang(latest.tgtLang);
-          setTurns((tData.turns ?? []).map(toConversationTurn));
+  const loadConversations = useCallback(
+    async (restoreLatest = false) => {
+      setLoadingSessions(true);
+      try {
+        const res = await authFetch("/api/conversations");
+        if (!res.ok) return;
+        const data = (await res.json()) as { sessions: ConversationSessionSummary[] };
+        const list = data.sessions ?? [];
+        setSavedSessions(list);
+        if (restoreLatest && list.length > 0) {
+          const latest = list[0]!;
+          const turnsRes = await authFetch(`/api/conversations/${latest.sessionId}`);
+          if (turnsRes.ok) {
+            const tData = (await turnsRes.json()) as { turns: SavedConversationTurn[] };
+            setSessionId(latest.sessionId);
+            setSpeakerRole(latest.srcLang);
+            setTargetLang(latest.tgtLang);
+            setTurns((tData.turns ?? []).map(toConversationTurn));
+          }
         }
+      } catch {
+        // ignore offline
+      } finally {
+        setLoadingSessions(false);
       }
-    } catch {
-      // ignore offline
-    }
-  }, [authFetch]);
+    },
+    [authFetch]
+  );
 
   const loadKnowledgeAndMemories = useCallback(async () => {
     try {
@@ -401,7 +491,62 @@ export function App() {
     }
   }, [authFetch]);
 
-  // Hydrate all saved conversations, preferences, memories, docs, and glossaries when logged in
+  const loadProviderHints = useCallback(async () => {
+    try {
+      const res = await authFetch("/api/ai/providers");
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        hints?: Partial<Record<AiProviderId, ProviderCredentialHint>>;
+      };
+      if (data.hints) setProviderHints(data.hints);
+    } catch {
+      // ignore offline
+    }
+  }, [authFetch]);
+
+  const loadMemoryEngineStatus = useCallback(async () => {
+    try {
+      const res = await authFetch("/api/memory-engine");
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        status?: {
+          engine: MemoryEngineId;
+          mode: MemoryEngineMode;
+          externalUrl?: string;
+          externalUrls?: Record<MemoryEngineId, string>;
+        };
+        insights?: MemoryEngineInsights;
+      };
+      if (data.status) {
+        setMemoryEngine(data.status.engine);
+        setMemoryEngineMode(data.status.mode);
+        if (data.status.externalUrls) {
+          setMemoryExternalUrls(data.status.externalUrls);
+        }
+      }
+      if (data.insights) {
+        setMemoryInsights(data.insights);
+      }
+    } catch {
+      // ignore offline
+    }
+  }, [authFetch]);
+
+  const loadVoiceTransport = useCallback(async () => {
+    try {
+      const res = await authFetch("/api/voice-transport");
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        config?: VoiceTransportPublicConfig;
+        health?: VoiceTransportHealth;
+      };
+      if (data.config) setVoiceTransportConfig(data.config);
+      if (data.health) setVoiceTransportHealth(data.health);
+    } catch {
+      // ignore offline
+    }
+  }, [authFetch]);
+
   useEffect(() => {
     if (!authToken || !authUser) return;
     let active = true;
@@ -415,6 +560,8 @@ export function App() {
           };
           if (p) {
             if (p.theme === "light" || p.theme === "dark") setTheme(p.theme);
+            if (p.interactionMode) setInteractionMode(p.interactionMode);
+            if (p.replyLangMode) setReplyLangMode(p.replyLangMode);
             if (p.speakerRole) setSpeakerRole(p.speakerRole);
             if (p.targetLang) setTargetLang(p.targetLang);
             if (p.channelMode) setChannelMode(p.channelMode);
@@ -428,6 +575,7 @@ export function App() {
             if (typeof p.autoLearnEnabled === "boolean") {
               setAutoLearnEnabled(p.autoLearnEnabled);
             }
+            if (p.memoryEngine) setMemoryEngine(p.memoryEngine);
           }
         }
       } catch {
@@ -440,6 +588,9 @@ export function App() {
         loadConversations(true),
         loadKnowledgeAndMemories(),
         loadGlossaries(),
+        loadProviderHints(),
+        loadMemoryEngineStatus(),
+        loadVoiceTransport(),
       ]);
     };
 
@@ -447,9 +598,18 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [authToken, authUser, authFetch, loadConversations, loadKnowledgeAndMemories, loadGlossaries]);
+  }, [
+    authToken,
+    authUser,
+    authFetch,
+    loadConversations,
+    loadKnowledgeAndMemories,
+    loadGlossaries,
+    loadProviderHints,
+    loadMemoryEngineStatus,
+    loadVoiceTransport,
+  ]);
 
-  // Persist user studio preferences locally to backend
   useEffect(() => {
     if (!authToken || !authUser || !prefsHydratedRef.current) return;
     const timer = window.setTimeout(() => {
@@ -458,6 +618,8 @@ export function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           theme,
+          interactionMode,
+          replyLangMode,
           speakerRole,
           targetLang,
           channelMode,
@@ -467,6 +629,7 @@ export function App() {
           ttsEnabled,
           halfDuplexGuard,
           autoLearnEnabled,
+          memoryEngine,
         } satisfies UserPreferences),
       });
     }, 350);
@@ -476,6 +639,8 @@ export function App() {
     authUser,
     authFetch,
     theme,
+    interactionMode,
+    replyLangMode,
     speakerRole,
     targetLang,
     channelMode,
@@ -485,6 +650,7 @@ export function App() {
     ttsEnabled,
     halfDuplexGuard,
     autoLearnEnabled,
+    memoryEngine,
   ]);
 
   useEffect(() => {
@@ -492,8 +658,22 @@ export function App() {
     if (activeTab === "memory") {
       void loadKnowledgeAndMemories();
       void loadGlossaries();
+      void loadMemoryEngineStatus();
+    } else if (activeTab === "models") {
+      void loadProviderHints();
+      void loadMemoryEngineStatus();
+      void loadVoiceTransport();
     }
-  }, [authToken, authUser, activeTab, loadKnowledgeAndMemories, loadGlossaries]);
+  }, [
+    authToken,
+    authUser,
+    activeTab,
+    loadKnowledgeAndMemories,
+    loadGlossaries,
+    loadProviderHints,
+    loadMemoryEngineStatus,
+    loadVoiceTransport,
+  ]);
 
   const handleServerEvent = useCallback(
     (evt: ServerControlEvent) => {
@@ -519,6 +699,7 @@ export function App() {
                       confidence: evt.confidence,
                       srcLang: evt.srcLang,
                       tgtLang: evt.tgtLang,
+                      interactionMode: evt.interactionMode ?? t.interactionMode,
                     }
                   : t
               );
@@ -531,6 +712,7 @@ export function App() {
                 sourceText: evt.text,
                 confidence: evt.confidence,
                 targetText: "",
+                interactionMode: evt.interactionMode,
                 isFinal: false,
                 appliedGlossaries: [],
                 appliedKnowledge: [],
@@ -550,6 +732,10 @@ export function App() {
                     ...t,
                     targetText: evt.accumulated,
                     baselineDraft: evt.baselineDraft ?? t.baselineDraft,
+                    interactionMode: evt.interactionMode ?? t.interactionMode,
+                    memoryEngine: evt.memoryEngine ?? t.memoryEngine,
+                    profileSummary: evt.profileSummary ?? t.profileSummary,
+                    reflectiveInsights: evt.reflectiveInsights ?? t.reflectiveInsights,
                     isFinal: evt.isFinal,
                     fallbackUsed: evt.fallbackUsed ?? t.fallbackUsed,
                     appliedGlossaries: evt.appliedGlossaries ?? t.appliedGlossaries,
@@ -561,12 +747,27 @@ export function App() {
           );
           break;
 
+        case "interrupt_playback":
+          setTurns((prev) =>
+            prev.map((t) => {
+              const matchesTarget = evt.turnId ? t.turnId === evt.turnId : !t.isFinal;
+              if (!matchesTarget || t.isFinal) return t;
+              return {
+                ...t,
+                isFinal: true,
+                interrupted: evt.reason === "barge_in",
+              };
+            })
+          );
+          break;
+
         case "latency_metrics":
           setLastMetrics(evt);
           setTurns((prev) =>
             prev.map((t) => (t.turnId === evt.turnId ? { ...t, metrics: evt } : t))
           );
           void loadConversations(false);
+          void loadMemoryEngineStatus();
           break;
 
         case "self_update_learned":
@@ -574,7 +775,7 @@ export function App() {
             if (prev.some((m) => m.memory_id === evt.memory.memory_id)) return prev;
             return [evt.memory, ...prev];
           });
-          showToast(`System self-updated RAG memory: "${evt.memory.title}"`);
+          showToast(`Memory updated: "${evt.memory.title}"`);
           break;
 
         case "session_cleared":
@@ -588,10 +789,9 @@ export function App() {
           break;
       }
     },
-    [loadConversations, showToast]
+    [loadConversations, loadMemoryEngineStatus, showToast]
   );
 
-  // Authenticated WebSocket Connection
   useEffect(() => {
     if (!authToken || !authUser) {
       return;
@@ -719,8 +919,20 @@ export function App() {
     if (!trimmed) return;
     setBannerError(null);
     setSpeakerRole(src);
-    setTargetLang(tgt);
-    clientRef.current?.sendTextTurn(trimmed, src, tgt);
+    if (interactionMode === "translate") {
+      setTargetLang(tgt);
+    }
+    clientRef.current?.sendTextTurn(
+      trimmed,
+      src,
+      tgt,
+      interactionMode,
+      replyLangMode
+    );
+  };
+
+  const handleInterruptAi = () => {
+    clientRef.current?.triggerBargeIn("manual_stop");
   };
 
   const handleSpeakText = (text: string, lang: LangCode) => {
@@ -764,7 +976,7 @@ export function App() {
       });
       if (res.ok) {
         await loadKnowledgeAndMemories();
-        showToast("Saved turn to persistent OpenViking memory.");
+        showToast(`Saved turn to ${MEMORY_ENGINE_CATALOG[memoryEngine].label}.`);
       }
     } catch {
       setBannerError("Failed to save memory.");
@@ -775,39 +987,169 @@ export function App() {
     setAiProvider(provider);
     setAvailableModels(PROVIDER_CATALOG[provider].defaultModels);
     setAiCheckMessage(null);
+    setAiCheckSuccess(false);
+  };
+
+  const saveMemoryEngineSelection = async (
+    engine: MemoryEngineId,
+    mode: MemoryEngineMode,
+    externalUrl: string
+  ) => {
+    setMemoryCheckMessage(null);
+    const res = await authFetch("/api/memory-engine/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ engine, mode, externalUrl }),
+    });
+    const data = await res.json().catch(() => ({ message: "Failed to save memory engine" }));
+    if (res.ok) {
+      setMemoryEngine(data.status.engine);
+      setMemoryEngineMode(data.status.mode);
+      if (data.status.externalUrls) {
+        setMemoryExternalUrls(data.status.externalUrls);
+      }
+      if (data.insights) setMemoryInsights(data.insights);
+      const label = MEMORY_ENGINE_CATALOG[data.status.engine as MemoryEngineId].label;
+      setMemoryCheckOk(true);
+      setMemoryCheckMessage(`Active engine: ${label} (${data.status.mode})`);
+      showToast(`Memory engine switched to ${label}`, true);
+      clientRef.current?.sendSessionConfig(sessionConfig);
+    } else {
+      setMemoryCheckOk(false);
+      setMemoryCheckMessage(data.message ?? "Failed to update memory engine");
+    }
+  };
+
+  const handleTestMemoryEngine = async () => {
+    setMemoryCheckMessage(null);
+    const url = memoryExternalUrls[memoryEngine];
+    const res = await authFetch("/api/memory-engine/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ engine: memoryEngine, externalUrl: url }),
+    });
+    const data = (await res.json().catch(() => ({ ok: false, detail: "Request failed" }))) as {
+      ok: boolean;
+      detail: string;
+    };
+    setMemoryCheckOk(Boolean(data.ok));
+    setMemoryCheckMessage(data.detail);
+  };
+
+  const buildTransportPayload = (secrets?: {
+    livekitApiSecret?: string;
+    pbxSipPassword?: string;
+  }) => ({
+    transport: voiceTransportConfig.transport,
+    livekitUrl: voiceTransportConfig.livekitUrl,
+    livekitApiKey: voiceTransportConfig.livekitApiKey,
+    ...(secrets?.livekitApiSecret ? { livekitApiSecret: secrets.livekitApiSecret } : {}),
+    sipPort: voiceTransportConfig.sipPort,
+    sipRtpPortRange: voiceTransportConfig.sipRtpPortRange,
+    pbxSipDomain: voiceTransportConfig.pbxSipDomain,
+    pbxSipUsername: voiceTransportConfig.pbxSipUsername,
+    ...(secrets?.pbxSipPassword ? { pbxSipPassword: secrets.pbxSipPassword } : {}),
+    pbxFallbackExtension: voiceTransportConfig.pbxFallbackExtension,
+    pipecatUrl: voiceTransportConfig.pipecatUrl,
+    jambonzWsUrl: voiceTransportConfig.jambonzWsUrl,
+    codecPreference: voiceTransportConfig.codecPreference,
+  });
+
+  const handleTestVoiceTransport = async (secrets?: {
+    livekitApiSecret?: string;
+    pbxSipPassword?: string;
+  }) => {
+    setTestingTransport(true);
+    setTransportCheckMessage(null);
+    try {
+      const res = await authFetch("/api/voice-transport/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildTransportPayload(secrets)),
+      });
+      const data = (await res.json().catch(() => ({ message: "Connection test failed" }))) as {
+        health?: VoiceTransportHealth;
+        message?: string;
+      };
+      if (res.ok && data.health) {
+        setVoiceTransportHealth(data.health);
+        setTransportCheckOk(data.health.connected);
+        setTransportCheckMessage(
+          data.health.connected
+            ? `${data.health.transport} online (${data.health.latencyMs}ms)`
+            : data.health.livekit.ok
+              ? data.health.sipBridge.detail
+              : data.health.livekit.detail || data.health.sipBridge.detail
+        );
+      } else {
+        setTransportCheckOk(false);
+        setTransportCheckMessage(data.message ?? "Transport test failed");
+      }
+    } finally {
+      setTestingTransport(false);
+    }
+  };
+
+  const handleSaveVoiceTransport = async (secrets?: {
+    livekitApiSecret?: string;
+    pbxSipPassword?: string;
+  }) => {
+    setTransportCheckMessage(null);
+    const res = await authFetch("/api/voice-transport/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(buildTransportPayload(secrets)),
+    });
+    const data = (await res.json().catch(() => ({ message: "Failed saving transport config" }))) as {
+      config?: VoiceTransportPublicConfig;
+      health?: VoiceTransportHealth;
+      message?: string;
+    };
+    if (res.ok && data.config) {
+      setVoiceTransportConfig(data.config);
+      if (data.health) setVoiceTransportHealth(data.health);
+      setTransportCheckOk(Boolean(data.health?.connected));
+      setTransportCheckMessage(
+        `Saved ${data.config.transport} (${data.health?.connected ? "Connected" : "Saved; awaiting server"})`
+      );
+      showToast(`Voice transport set to ${data.config.transport}`, true);
+    } else {
+      setTransportCheckOk(false);
+      setTransportCheckMessage(data.message ?? "Failed saving transport config");
+    }
   };
 
   const handleQuickSwitchProvider = (provider: AiProviderId) => {
     handleSelectProvider(provider);
     const preset = PROVIDER_CATALOG[provider];
-    if (preset.requiresApiKey && !providerKeysMap[provider]?.trim()) {
-      setAiCheckMessage(`Enter API key to activate ${preset.label}.`);
+    const hasKeyOnServer = Boolean(providerHints[provider]?.hasKey);
+    if (preset.requiresApiKey && !hasKeyOnServer) {
+      setAiCheckMessage(`Enter API key in Models to activate ${preset.label}.`);
       setActiveTab("models");
     } else {
       showToast(`Switched AI Engine to ${preset.label}`);
     }
   };
 
-  const handleFetchProviderModels = async () => {
+  const handleFetchProviderModels = async (pendingApiKey?: string) => {
     setFetchingModels(true);
     setAiCheckMessage(null);
+    setAiCheckSuccess(false);
     try {
       const res = await authFetch("/api/ai/models", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: aiProvider,
-          apiKey: providerKeysMap[aiProvider] || undefined,
+          apiKey: pendingApiKey,
           baseUrl:
             providerBaseUrlsMap[aiProvider] ||
             PROVIDER_CATALOG[aiProvider].defaultBaseUrl,
         }),
       });
       if (!res.ok) {
-        const errBody = await res.text().catch(() => "");
-        setAiCheckMessage(
-          `Backend HTTP ${res.status}${errBody ? `: ${errBody.slice(0, 140)}` : ""}`
-        );
+        const errBody = await res.json().catch(() => ({ message: "" }));
+        setAiCheckMessage(errBody.message || `HTTP ${res.status}`);
         return;
       }
       const data = (await res.json()) as {
@@ -819,11 +1161,13 @@ export function App() {
       if (data.models.length > 0 && !data.models.includes(activeAiModel)) {
         setProviderModelsMap((p) => ({ ...p, [aiProvider]: data.models[0]! }));
       }
+      setAiCheckSuccess(data.live);
       setAiCheckMessage(
         data.live
-          ? `Connected · Found ${data.models.length} models from ${PROVIDER_CATALOG[aiProvider].label}`
+          ? `Connected: found ${data.models.length} models`
           : data.error ?? "Loaded preset models"
       );
+      await loadProviderHints();
     } catch (err) {
       setAiCheckMessage(
         err instanceof Error ? err.message : "Failed to query provider models"
@@ -833,17 +1177,30 @@ export function App() {
     }
   };
 
-  const handleSaveAiConfig = async () => {
+  const handleSaveAiConfig = async (pendingApiKey?: string) => {
+    const payload: AiRuntimeConfig = {
+      ...activeAiConfig,
+      ...(pendingApiKey ? { apiKey: pendingApiKey } : {}),
+    };
     const res = await authFetch("/api/ai/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(activeAiConfig),
+      body: JSON.stringify(payload),
     });
     if (res.ok) {
+      const data = (await res.json()) as {
+        hints?: Partial<Record<AiProviderId, ProviderCredentialHint>>;
+      };
+      if (data.hints) setProviderHints(data.hints);
       clientRef.current?.sendSessionConfig(sessionConfig);
       const msg = `Activated ${PROVIDER_CATALOG[aiProvider].label} (${activeAiModel})`;
+      setAiCheckSuccess(true);
       setAiCheckMessage(msg);
-      showToast(msg);
+      showToast(msg, true);
+    } else {
+      const errData = await res.json().catch(() => ({ message: "Failed saving config" }));
+      setAiCheckSuccess(false);
+      setAiCheckMessage(errData.message ?? "Failed saving config");
     }
   };
 
@@ -863,11 +1220,12 @@ export function App() {
           }),
         });
         if (!res.ok) {
-          throw new Error(`Failed ingesting ${file.name} (${res.status})`);
+          const errJson = await res.json().catch(() => ({ message: "" }));
+          throw new Error(errJson.message || `Failed ingesting ${file.name} (${res.status})`);
         }
       }
       await loadKnowledgeAndMemories();
-      showToast(`Ingested ${files.length} file(s) into OpenViking RAG.`);
+      showToast(`Indexed ${files.length} file(s) into ${MEMORY_ENGINE_CATALOG[memoryEngine].label}.`, true);
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -888,9 +1246,11 @@ export function App() {
       });
       if (res.ok) {
         await loadKnowledgeAndMemories();
-        showToast(`Indexed "${title}" into OpenViking RAG.`);
+        showToast(`Indexed "${title}" into ${MEMORY_ENGINE_CATALOG[memoryEngine].label}.`, true);
         return true;
       }
+      const errJson = await res.json().catch(() => ({ message: "" }));
+      setBannerError(errJson.message || "Failed to index text.");
       return false;
     } finally {
       setIngesting(false);
@@ -922,10 +1282,23 @@ export function App() {
     });
     if (res.ok) {
       await loadKnowledgeAndMemories();
-      showToast("Saved persistent user memory.");
+      showToast("Saved persistent user memory.", true);
       return true;
     }
     return false;
+  };
+
+  const handleReorderMemories = async (orderedIds: string[]) => {
+    // Optimistically apply new order immediately so drag slide stays snappy
+    setMemories((prev) => {
+      const byId = new Map(prev.map((m) => [m.memory_id, m]));
+      return orderedIds.map((id) => byId.get(id)).filter((m): m is MemoryRecord => Boolean(m));
+    });
+    await authFetch("/api/memories/reorder", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ orderedIds }),
+    });
   };
 
   const handleDeleteMemory = async (memoryId: string) => {
@@ -961,14 +1334,16 @@ export function App() {
     if (res.ok) {
       setTurns([]);
       setSavedSessions([]);
-      setKnowledgeDocs([]);
+      if (authUser?.role === "superadmin") {
+        setKnowledgeDocs([]);
+      }
       setMemories([]);
       setLastMetrics(null);
       setSessionId(createUuid());
       await loadGlossaries();
-      showToast("Cleared all saved conversations, documents, and learned memories.");
+      showToast("Cleared all saved conversations and user data.");
     } else {
-      setBannerError("Failed to clear all data.");
+      setBannerError("Failed to clear data.");
     }
   };
 
@@ -986,7 +1361,7 @@ export function App() {
       return { ok: false, message: data.message ?? "Failed to update email." };
     }
     setAuthUser(data.user as AuthUser);
-    showToast(`Updated account email to ${(data.user as AuthUser).email}`);
+    showToast(`Email updated to ${(data.user as AuthUser).email}`);
     return { ok: true, message: "Email updated successfully." };
   };
 
@@ -1004,7 +1379,7 @@ export function App() {
       return { ok: false, message: data.message ?? "Failed to update password." };
     }
     setAuthUser(data.user as AuthUser);
-    showToast("Password changed successfully.");
+    showToast("Password updated.");
     return { ok: true, message: "Password updated successfully." };
   };
 
@@ -1012,7 +1387,7 @@ export function App() {
     try {
       await authFetch("/api/auth/logout", { method: "POST" });
     } catch {
-      // ignore network error on logout
+      // ignore network error
     }
     clearAuthState();
   };
@@ -1038,10 +1413,10 @@ export function App() {
         ? "ආයුබෝවන්, හඬ පරීක්ෂාව සාර්ථකයි"
         : lang === "tam_Taml"
           ? "வணக்கம், குரல் சோதனை வெற்றிகரமாக உள்ளது"
-          : "Hello, testing trilingual neural voice synthesis.";
+          : "Hello, neural voice synthesis test completed.";
     if (connected) {
       clientRef.current?.speakText(samplePhrase, lang, gender);
-      showToast(`Testing ${gender} voice for ${lang}…`);
+      showToast(`Testing ${gender} voice (${lang})`);
     } else {
       setBannerError("WebSocket disconnected; cannot test voice right now.");
     }
@@ -1050,10 +1425,12 @@ export function App() {
   if (authChecking) {
     return (
       <div className="auth-page">
-        <div className="m3-card auth-card" style={{ alignItems: "center", textAlign: "center" }}>
-          <BrandIcon size={44} />
-          <div style={{ fontWeight: 700 }}>Voice RAG AI</div>
-          <div className="section-caption">Verifying local session…</div>
+        <div className="m3-card auth-card" style={{ gap: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <BrandIcon size={40} />
+            <strong>Voice RAG Bot</strong>
+          </div>
+          <SkeletonLines rows={3} />
         </div>
       </div>
     );
@@ -1075,7 +1452,9 @@ export function App() {
 
   return (
     <div className="m3-layout">
-      {/* Desktop Material Navigation Rail */}
+      <ConfettiBurst burstKey={confettiKey} />
+
+      {/* Desktop Material Navigation Rail (Zero Sparkle Icons, Zero Pulsing Green Dots) */}
       <aside className="m3-rail" aria-label="Workspace navigation">
         <div className="m3-rail-top">
           <BrandIcon size={38} />
@@ -1097,7 +1476,7 @@ export function App() {
               onClick={() => setActiveTab("models")}
             >
               <span className="m3-rail-pill">
-                <Sparkles size={19} />
+                <SlidersHorizontal size={19} />
               </span>
               <span>Models</span>
             </button>
@@ -1126,11 +1505,10 @@ export function App() {
             {userInitials}
           </button>
           <span
-            className={`m3-ws-indicator ${connected ? "ok" : "err"}`}
-            title={connected ? "WebSocket Live" : "WebSocket Disconnected"}
+            className={`m3-ws-badge ${connected ? "ok" : "err"}`}
+            title={connected ? "WebSocket Online" : "WebSocket Offline"}
           >
-            <span className="ws-dot" />
-            WS
+            {connected ? "Online" : "Offline"}
           </span>
           <button
             type="button"
@@ -1139,31 +1517,32 @@ export function App() {
             title={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
             aria-label="Toggle color theme"
           >
-            {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+            <span key={theme} className="icon-swap">
+              {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+            </span>
           </button>
         </div>
       </aside>
 
-      {/* Mobile Compact Header */}
+      {/* Mobile Header */}
       <header className="m3-mobile-bar">
         <div className="m3-mobile-brand">
           <BrandIcon size={32} />
           <div style={{ minWidth: 0 }}>
-            <div className="m3-mobile-title">Voice RAG AI</div>
+            <div className="m3-mobile-title">Voice RAG Bot</div>
             <div className="m3-mobile-sub">
-              {authUser.email} · {activeAiModel}
+              {authUser.email} ({activeAiModel})
             </div>
           </div>
         </div>
         <div className="chips-row">
-          <span className={`m3-ws-indicator ${connected ? "ok" : "err"}`}>
-            <span className="ws-dot" />
-            {connected ? "Live" : "Off"}
+          <span className={`m3-ws-badge ${connected ? "ok" : "err"}`}>
+            {connected ? "Online" : "Offline"}
           </span>
           <button
             type="button"
             className="account-avatar-btn"
-            style={{ width: 34, height: 34, fontSize: "0.76rem" }}
+            style={{ width: 34, height: 34, fontSize: "0.78rem" }}
             onClick={() => setShowAccountModal(true)}
             aria-label="Account settings"
           >
@@ -1175,12 +1554,14 @@ export function App() {
             onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
             aria-label="Toggle color theme"
           >
-            {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+            <span key={theme} className="icon-swap">
+              {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+            </span>
           </button>
         </div>
       </header>
 
-      {/* Main Fluid Material Workspace */}
+      {/* Main Fluid Workspace */}
       <main className="m3-main">
         {bannerError && (
           <div className="error-banner">
@@ -1195,8 +1576,9 @@ export function App() {
         )}
 
         {statusToast && (
-          <div className="m3-badge ok" style={{ padding: "8px 14px", fontSize: "0.84rem" }}>
-            {statusToast}
+          <div className="m3-toast">
+            <SuccessCheck size={17} />
+            <span>{statusToast}</span>
           </div>
         )}
 
@@ -1204,23 +1586,28 @@ export function App() {
           <StudioView
             connected={connected}
             theme={theme}
+            interactionMode={interactionMode}
+            onChangeInteractionMode={setInteractionMode}
+            replyLangMode={replyLangMode}
+            onChangeReplyLangMode={setReplyLangMode}
             speakerRole={speakerRole}
             targetLang={targetLang}
             onChangeSpeakerRole={(next) => {
               setSpeakerRole(next);
-              if (next === targetLang) {
+              if (interactionMode === "translate" && next === targetLang) {
                 setTargetLang(next === "sin_Sinh" ? "tam_Taml" : "sin_Sinh");
               }
             }}
             onChangeTargetLang={(next) => {
               setTargetLang(next);
-              if (next === speakerRole) {
+              if (interactionMode === "translate" && next === speakerRole) {
                 setSpeakerRole(next === "sin_Sinh" ? "tam_Taml" : "sin_Sinh");
               }
             }}
             onSwapLanguages={handleSwapLanguages}
             aiProvider={aiProvider}
             activeAiModel={activeAiModel}
+            memoryEngine={memoryEngine}
             onQuickSwitchProvider={handleQuickSwitchProvider}
             onOpenModels={() => setActiveTab("models")}
             voiceGender={voiceGender}
@@ -1243,7 +1630,9 @@ export function App() {
             }}
             sessionId={sessionId}
             savedSessions={savedSessions}
+            loadingSessions={loadingSessions}
             onSelectSession={(id) => void handleSelectSession(id)}
+            onRefreshSessions={() => loadConversations(false)}
             onNewSession={handleNewSession}
             micActive={micActive}
             vadSpeaking={vadSpeaking}
@@ -1251,6 +1640,7 @@ export function App() {
             ttsPlaying={ttsPlaying}
             getAnalysers={getAnalysers}
             onToggleSpeakerMic={toggleSpeakerMic}
+            onInterruptAi={handleInterruptAi}
             onSendTextTurn={handleTextSend}
             onSpeakText={handleSpeakText}
             turns={turns}
@@ -1263,33 +1653,67 @@ export function App() {
 
         {activeTab === "models" && (
           <ModelsView
+            userRole={authUser.role}
             aiProvider={aiProvider}
             activeAiModel={activeAiModel}
             availableModels={availableModels}
-            providerKeysMap={providerKeysMap}
+            providerHints={providerHints}
             providerBaseUrlsMap={providerBaseUrlsMap}
             fetchingModels={fetchingModels}
             aiCheckMessage={aiCheckMessage}
+            aiCheckSuccess={aiCheckSuccess}
             onSelectProvider={handleSelectProvider}
             onChangeModel={(prov, model) =>
               setProviderModelsMap((prev) => ({ ...prev, [prov]: model }))
-            }
-            onChangeKey={(prov, key) =>
-              setProviderKeysMap((prev) => ({ ...prev, [prov]: key }))
             }
             onChangeBaseUrl={(prov, url) =>
               setProviderBaseUrlsMap((prev) => ({ ...prev, [prov]: url }))
             }
             onFetchModels={handleFetchProviderModels}
             onSaveAiConfig={handleSaveAiConfig}
+            memoryEngine={memoryEngine}
+            memoryEngineMode={memoryEngineMode}
+            memoryExternalUrl={memoryExternalUrls[memoryEngine]}
+            memoryCheckMessage={memoryCheckMessage}
+            memoryCheckOk={memoryCheckOk}
+            onSelectMemoryEngine={(engine) => {
+              setMemoryEngine(engine);
+              setMemoryCheckMessage(null);
+            }}
+            onChangeMemoryMode={setMemoryEngineMode}
+            onChangeMemoryUrl={(url) =>
+              setMemoryExternalUrls((prev) => ({ ...prev, [memoryEngine]: url }))
+            }
+            onTestMemoryEngine={handleTestMemoryEngine}
+            onSaveMemoryEngine={() =>
+              saveMemoryEngineSelection(
+                memoryEngine,
+                memoryEngineMode,
+                memoryExternalUrls[memoryEngine]
+              )
+            }
+            voiceTransportConfig={voiceTransportConfig}
+            voiceTransportHealth={voiceTransportHealth}
+            transportCheckMessage={transportCheckMessage}
+            transportCheckOk={transportCheckOk}
+            testingTransport={testingTransport}
+            onChangeVoiceTransportConfig={(patch) => {
+              setVoiceTransportConfig((prev) => ({ ...prev, ...patch }));
+              setTransportCheckMessage(null);
+            }}
+            onTestVoiceTransport={handleTestVoiceTransport}
+            onSaveVoiceTransport={handleSaveVoiceTransport}
             targetLang={targetLang}
             voiceGender={voiceGender}
             ttsEnabled={ttsEnabled}
             halfDuplexGuard={halfDuplexGuard}
             onSelectVoice={(lang, gender) => {
               setTargetLang(lang);
-              if (speakerRole === lang) {
+              if (interactionMode === "translate" && speakerRole === lang) {
                 setSpeakerRole(lang === "sin_Sinh" ? "eng_Latn" : "sin_Sinh");
+              }
+              if (interactionMode === "conversation") {
+                setReplyLangMode(lang);
               }
               setVoiceGender(gender);
               showToast(`Active voice set to ${lang} (${gender})`);
@@ -1304,15 +1728,29 @@ export function App() {
 
         {activeTab === "memory" && (
           <MemoryView
+            userRole={authUser.role}
+            memoryEngine={memoryEngine}
+            memoryInsights={memoryInsights}
+            onQuickSwitchMemoryEngine={(engine) =>
+              saveMemoryEngineSelection(
+                engine,
+                memoryEngineMode,
+                memoryExternalUrls[engine]
+              )
+            }
             knowledgeDocs={knowledgeDocs}
             memories={memories}
             glossaries={glossaries}
             turnCount={turns.length}
             ingesting={ingesting}
+            onRefresh={async () => {
+              await Promise.all([loadKnowledgeAndMemories(), loadMemoryEngineStatus()]);
+            }}
             onFilesSelected={handleFilesSelected}
             onIngestPastedText={handleIngestPastedText}
             onDeleteKnowledge={handleDeleteKnowledge}
             onSaveMemory={handleSaveMemory}
+            onReorderMemories={handleReorderMemories}
             onDeleteMemory={handleDeleteMemory}
             onCreateGlossary={handleCreateGlossary}
             onClearAllData={handleClearAllData}
@@ -1336,7 +1774,7 @@ export function App() {
           className={`mobile-nav-item ${activeTab === "models" ? "active" : ""}`}
           onClick={() => setActiveTab("models")}
         >
-          <Sparkles size={18} />
+          <SlidersHorizontal size={18} />
           <span>AI APIs</span>
         </button>
         <button

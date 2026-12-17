@@ -2,7 +2,10 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mc
 import {
   DialectHintSchema,
   DomainModeSchema,
+  InteractionModeSchema,
   LangCodeSchema,
+  MemoryEngineIdSchema,
+  MemoryEngineModeSchema,
   buildGlossaryUri,
   buildMemoryUri,
   buildSessionTurnsUri,
@@ -44,6 +47,8 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
         domain: DomainModeSchema.default("medical"),
         dialect_hint: DialectHintSchema.default("standard"),
         top_k: z.number().int().min(1).max(20).optional().default(5),
+        interaction_mode: InteractionModeSchema.optional(),
+        memory_engine: MemoryEngineIdSchema.optional(),
       },
     },
     async (args) => {
@@ -68,6 +73,7 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
         refined_target_text: z.string().min(1),
         applied_glossary_ids: z.array(z.string()).default([]),
         timestamp: z.number().optional(),
+        interaction_mode: InteractionModeSchema.optional(),
       },
     },
     async (args) => {
@@ -276,7 +282,7 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
     {
       title: "Purge All Stored Knowledge, Memories & Sessions",
       description:
-        "Clears all ingested documents, saved memories, session turns, and custom glossaries from OpenViking LanceDB while preserving seeded defaults.",
+        "Clears all ingested documents, saved memories, session turns, and custom glossaries across OpenViking, Hindsight, and Supermemory while preserving seeded defaults.",
       inputSchema: {},
     },
     async () => {
@@ -284,6 +290,161 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
       return {
         content: [{ type: "text", text: JSON.stringify(stats) }],
       };
+    }
+  );
+
+  // 14. get_memory_engine_status
+  server.registerTool(
+    "get_memory_engine_status",
+    {
+      title: "Get Active MIT Memory Engine Status",
+      description:
+        "Returns active free MIT memory engine (openviking, hindsight, or supermemory), embedded vs external local mode, and endpoints.",
+      inputSchema: {},
+    },
+    async () => {
+      const status = await store.getMemoryEngineStatus();
+      return { content: [{ type: "text", text: JSON.stringify(status) }] };
+    }
+  );
+
+  // 15. set_memory_engine
+  server.registerTool(
+    "set_memory_engine",
+    {
+      title: "Switch Active MIT Memory Engine",
+      description:
+        "Switches the active memory engine between OpenViking, Hindsight (MIT), and Supermemory (MIT) in embedded local or external self-hosted mode.",
+      inputSchema: {
+        engine: MemoryEngineIdSchema,
+        mode: MemoryEngineModeSchema.optional().default("embedded"),
+        externalUrl: z.string().max(400).optional(),
+      },
+    },
+    async (args) => {
+      const updated = await store.setMemoryEngineConfig(args);
+      return { content: [{ type: "text", text: JSON.stringify(updated) }] };
+    }
+  );
+
+  // 16. get_memory_engine_insights
+  server.registerTool(
+    "get_memory_engine_insights",
+    {
+      title: "Get Memory Engine Profile & Insights",
+      description:
+        "Returns Hindsight world/experience/opinion units + observations and Supermemory Static/Dynamic user profile & graph metrics.",
+      inputSchema: {},
+    },
+    async () => {
+      const insights = await store.getMemoryEngineInsights();
+      return { content: [{ type: "text", text: JSON.stringify(insights) }] };
+    }
+  );
+
+  // 17. test_memory_engine_connection
+  server.registerTool(
+    "test_memory_engine_connection",
+    {
+      title: "Test External Self-Hosted Memory Engine",
+      description:
+        "Pings an external self-hosted local Hindsight or Supermemory HTTP endpoint.",
+      inputSchema: {
+        externalUrl: z.string().max(400).optional(),
+        engine: MemoryEngineIdSchema.optional(),
+      },
+    },
+    async ({ externalUrl, engine }) => {
+      const res = await store.testMemoryEngineConnection(externalUrl, engine);
+      return { content: [{ type: "text", text: JSON.stringify(res) }] };
+    }
+  );
+
+  const forwardCallControl = async (
+    actionPath: "transfer" | "hangup" | "dtmf",
+    payload: Record<string, unknown>
+  ) => {
+    const baseUrl = process.env.ORCHESTRATOR_INTERNAL_URL?.trim();
+    if (!baseUrl) {
+      return {
+        ok: false,
+        action: actionPath,
+        detail: "ORCHESTRATOR_INTERNAL_URL is not configured for standalone MCP call control.",
+      };
+    }
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      const internalToken = process.env.ORCHESTRATOR_INTERNAL_TOKEN?.trim();
+      if (internalToken) headers["x-internal-token"] = internalToken;
+
+      const res = await fetch(`${baseUrl.replace(/\/$/, "")}/api/internal/telephony/${actionPath}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+      });
+      return await res.json();
+    } catch (err) {
+      return {
+        ok: false,
+        action: actionPath,
+        detail: err instanceof Error ? err.message : String(err),
+      };
+    }
+  };
+
+  // 18. sip_transfer_extension
+  server.registerTool(
+    "sip_transfer_extension",
+    {
+      title: "Transfer SIP Call to PBX Extension",
+      description:
+        "Performs a blind/attended transfer of the active SIP caller to a human agent extension on the PBX.",
+      inputSchema: {
+        extension: z.string().min(1).max(64),
+        reason: z.string().max(200).optional().default(""),
+        call_id: z.string().max(128).optional(),
+      },
+    },
+    async ({ extension, reason, call_id }) => {
+      const res = await forwardCallControl("transfer", {
+        extension,
+        reason,
+        callId: call_id,
+      });
+      return { content: [{ type: "text", text: JSON.stringify(res) }] };
+    }
+  );
+
+  // 19. sip_hangup
+  server.registerTool(
+    "sip_hangup",
+    {
+      title: "Hang Up Active SIP Call",
+      description: "Cleanly terminates the active SIP/telephony voice call.",
+      inputSchema: {
+        call_id: z.string().max(128).optional(),
+      },
+    },
+    async ({ call_id }) => {
+      const res = await forwardCallControl("hangup", { callId: call_id });
+      return { content: [{ type: "text", text: JSON.stringify(res) }] };
+    }
+  );
+
+  // 20. sip_send_dtmf
+  server.registerTool(
+    "sip_send_dtmf",
+    {
+      title: "Send SIP DTMF Digits",
+      description: "Sends keypad DTMF tones (0-9, *, #, A-D) over the active SIP call.",
+      inputSchema: {
+        digits: z.string().min(1).max(32),
+        call_id: z.string().max(128).optional(),
+      },
+    },
+    async ({ digits, call_id }) => {
+      const res = await forwardCallControl("dtmf", { digits, callId: call_id });
+      return { content: [{ type: "text", text: JSON.stringify(res) }] };
     }
   );
 

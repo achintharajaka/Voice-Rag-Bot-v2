@@ -173,7 +173,7 @@ async function main() {
     WEB_PORT: String(webPort),
   });
 
-  console.log(`[start-dev] Voice RAG AI UI: http://127.0.0.1:${webPort} | Orchestrator: http://127.0.0.1:${orchPort}`);
+  console.log(`[start-dev] Voice RAG Bot UI: http://127.0.0.1:${webPort} | Orchestrator: http://127.0.0.1:${orchPort}`);
 }
 
 main().catch((err) => {

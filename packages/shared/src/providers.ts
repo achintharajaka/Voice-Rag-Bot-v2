@@ -1,4 +1,119 @@
-import type { AiProviderId, ProviderPreset } from "./types.js";
+import type {
+  AiProviderId,
+  MemoryEngineId,
+  MemoryEnginePreset,
+  ProviderPreset,
+  VoiceTransportId,
+  VoiceTransportPreset,
+} from "./types.js";
+
+export const VOICE_TRANSPORT_CATALOG: Record<VoiceTransportId, VoiceTransportPreset> = {
+  livekit: {
+    id: "livekit",
+    label: "LiveKit (Self-Hosted) + SIP",
+    license: "Apache-2.0 Self-Hosted",
+    defaultUrl: "ws://127.0.0.1:7880",
+    tagline: "Self-hosted LiveKit SFU + SIP Bridge + Redis (Zero Cloud)",
+    description:
+      "Connects local livekit/livekit-server and livekit/sip containers or binaries for WebRTC media, SIP trunking (OPUS/PCMU/PCMA), DTMF, and PBX call transfers.",
+    features: [
+      "Self-hosted WebRTC SFU",
+      "SIP INVITE / REFER / DTMF",
+      "OPUS 48kHz & PCMU/PCMA 8kHz",
+    ],
+    supportsSip: true,
+  },
+  pipecat: {
+    id: "pipecat",
+    label: "Pipecat Voice Pipeline",
+    license: "BSD-2-Clause Self-Hosted",
+    defaultUrl: "ws://127.0.0.1:8765",
+    tagline: "Local Pipecat WebRTC / WebSocket Voice Bridge",
+    description:
+      "Streams bidirectional 16kHz PCM audio and interruption signals with a local open-source Pipecat voice pipeline server.",
+    features: [
+      "WebSocket / WebRTC audio bridge",
+      "Barge-in interrupt signaling",
+      "16kHz PCM streaming",
+    ],
+    supportsSip: true,
+  },
+  jambonz: {
+    id: "jambonz",
+    label: "Jambonz / FreeSWITCH",
+    license: "MIT / MPL-1.1 Open Telephony",
+    defaultUrl: "ws://127.0.0.1:3001",
+    tagline: "Jambonz WebSocket Listen or FreeSWITCH mod_audio_stream",
+    description:
+      "Bridges SIP/PSTN calls from self-hosted Jambonz or FreeSWITCH mod_audio_stream with L16/PCMU/PCMA resampling, transfer, hangup, and DTMF control.",
+    features: [
+      "Jambonz WS & mod_audio_stream",
+      "PCMU/PCMA 8kHz <-> 16kHz",
+      "SIP transfer & DTMF hooks",
+    ],
+    supportsSip: true,
+  },
+  browser_ws: {
+    id: "browser_ws",
+    label: "Browser WebSocket (Studio Fallback)",
+    license: "Built-In MIT Local",
+    defaultUrl: "ws://127.0.0.1:3456/ws",
+    tagline: "Direct Browser AudioWorklet WebSocket Transport",
+    description:
+      "Uses the built-in Fastify WebSocket endpoint directly from the web Studio UI with zero external media servers or SIP containers.",
+    features: [
+      "Zero extra daemons",
+      "Direct 16kHz AudioWorklet PCM",
+      "Instant local Studio mode",
+    ],
+    supportsSip: false,
+  },
+};
+
+export const MEMORY_ENGINE_CATALOG: Record<MemoryEngineId, MemoryEnginePreset> = {
+  openviking: {
+    id: "openviking",
+    label: "OpenViking Context DB",
+    license: "Apache-2.0 / MIT Local",
+    defaultExternalUrl: "http://127.0.0.1:3333",
+    tagline: "Virtual URI Filesystem + L0/L1/L2 Progressive Hybrid RAG",
+    description:
+      "Runs natively over LanceDB + Xenova/bge-m3 with structured viking:// namespaces, domain glossaries, and instant document retrieval.",
+    features: [
+      "viking:// URI namespaces",
+      "LanceDB vector + keyword search",
+      "Trilingual glossaries & knowledge docs",
+    ],
+  },
+  hindsight: {
+    id: "hindsight",
+    label: "Hindsight Agent Memory",
+    license: "MIT Open Source (vectorize-io/hindsight)",
+    defaultExternalUrl: "http://127.0.0.1:8888",
+    tagline: "Retain, TEMPR 4-Way Recall & Reflect Mental Models",
+    description:
+      "MIT-licensed Hindsight architecture using Memory Banks, Retain (World Facts & Experiences), 4-way TEMPR RRF Recall (Semantic + BM25 + Entity Graph + Time), and Reflect insights.",
+    features: [
+      "Retain world, experience & opinion units",
+      "TEMPR 4-way RRF recall + entity linking",
+      "Reflect observations & optional MIT Docker bridge",
+    ],
+  },
+  supermemory: {
+    id: "supermemory",
+    label: "Supermemory Graph",
+    license: "MIT Open Source (supermemoryai/supermemory architecture)",
+    defaultExternalUrl: "http://127.0.0.1:6767",
+    tagline: "Memory Graph, Static+Dynamic User Profile & Contradiction Superseding",
+    description:
+      "Free local MIT Memory Graph maintaining an instant Static+Dynamic user profile, entity edges, hybrid chunk+memory search, and automatic outdated fact superseding.",
+    features: [
+      "Static + Dynamic user profile synthesis",
+      "Fact graph & automatic forgetting/superseding",
+      "Hybrid memory + chunk retrieval (MIT local)",
+    ],
+  },
+};
 
 export const PROVIDER_CATALOG: Record<AiProviderId, ProviderPreset> = {
   ollama: {

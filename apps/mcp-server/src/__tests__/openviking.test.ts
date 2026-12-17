@@ -183,6 +183,9 @@ describe("OpenViking LanceDB Context Store, Multi-Format Knowledge & Memory", ()
       expect(names).toContain("ingest_knowledge");
       expect(names).toContain("save_memory");
       expect(names).toContain("get_session_turns");
+      expect(names).toContain("sip_transfer_extension");
+      expect(names).toContain("sip_hangup");
+      expect(names).toContain("sip_send_dtmf");
 
       const ingestRes = await client.callTool({
         name: "ingest_knowledge",
@@ -224,6 +227,109 @@ describe("OpenViking LanceDB Context Store, Multi-Format Knowledge & Memory", ()
       const remainingGlossaries = await store.listGlossaries();
       expect(remainingGlossaries.length).toBeGreaterThan(0);
       expect(remainingGlossaries.some((g) => g.id === "custom_temp_1")).toBe(false);
+    } finally {
+      await client.close();
+      await mcpServer.close();
+      await store.close();
+    }
+  });
+
+  it("blocks disguised executable uploads and invalid SQL-injection identifiers", async () => {
+    const store = await makeTempStore();
+    try {
+      const fakeExeBuffer = Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00]); // MZ header
+      await expect(
+        store.ingestKnowledge({
+          sourceName: "payload.pdf",
+          bufferBase64: fakeExeBuffer.toString("base64"),
+        })
+      ).rejects.toThrow(/Executable binary/i);
+
+      await expect(store.deleteKnowledgeSource("doc_1' OR '1'='1")).rejects.toThrow(
+        /Invalid identifier/i
+      );
+      await expect(store.deleteMemory("mem_1; DROP TABLE memories")).rejects.toThrow(
+        /Invalid identifier/i
+      );
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("switches between OpenViking, Hindsight (MIT TEMPR), and Supermemory (MIT Graph) with profiles and superseding", async () => {
+    const store = await makeTempStore();
+    const mcpServer = createOpenVikingMcpServer(store);
+    const client = new Client({ name: "mem-engine-test", version: "2.1.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+    await Promise.all([
+      mcpServer.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+
+    try {
+      await store.saveMemory({
+        sessionId: "sess-eng",
+        title: "Patient allergy info",
+        content: "My name is Kamal and I am allergic to penicillin at Colombo OPD.",
+        tags: ["allergy", "medical"],
+        lang: "eng_Latn",
+      });
+
+      // Switch to Hindsight MIT engine via MCP tool
+      await client.callTool({
+        name: "set_memory_engine",
+        arguments: { engine: "hindsight", mode: "embedded" },
+      });
+
+      const hsCtx = await store.retrieveContext({
+        session_id: "sess-eng",
+        source_text: "Is Kamal allergic to penicillin?",
+        src_lang: "eng_Latn",
+        tgt_lang: "eng_Latn",
+        domain: "medical",
+        dialect_hint: "standard",
+        top_k: 5,
+        interaction_mode: "conversation",
+      });
+      expect(hsCtx.engine_used).toBe("hindsight");
+      expect((hsCtx.reflective_insights ?? []).length).toBeGreaterThanOrEqual(1);
+
+      // Update allergy -> Supermemory contradiction superseding check
+      await store.saveMemory({
+        sessionId: "sess-eng",
+        title: "Updated allergy check",
+        content: "Allergic to sulfa drugs instead of penicillin.",
+        tags: ["allergy", "medical"],
+        lang: "eng_Latn",
+      });
+
+      await client.callTool({
+        name: "set_memory_engine",
+        arguments: { engine: "supermemory", mode: "embedded" },
+      });
+
+      const smCtx = await store.retrieveContext({
+        session_id: "sess-eng",
+        source_text: "What allergy does Kamal have?",
+        src_lang: "eng_Latn",
+        tgt_lang: "sin_Sinh",
+        domain: "medical",
+        dialect_hint: "standard",
+        top_k: 5,
+        interaction_mode: "conversation",
+      });
+      expect(smCtx.engine_used).toBe("supermemory");
+      expect(smCtx.profile_summary).toContain("user_name: Kamal");
+
+      const insightsRes = await client.callTool({
+        name: "get_memory_engine_insights",
+        arguments: {},
+      });
+      const insightsText = (insightsRes.content as { text: string }[])[0]!.text;
+      const parsedInsights = JSON.parse(insightsText);
+      expect(parsedInsights.activeEngine).toBe("supermemory");
+      expect(parsedInsights.supermemoryProfile.supersededCount).toBeGreaterThanOrEqual(1);
     } finally {
       await client.close();
       await mcpServer.close();

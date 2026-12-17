@@ -1,6 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { AiProviderId, LangCode, VoiceGender } from "@voice-rag/shared";
+import type {
+  AiProviderId,
+  LangCode,
+  VoiceGender,
+  VoiceTransportId,
+  VoiceTransportRuntimeConfig,
+} from "@voice-rag/shared";
 
 export interface VoiceModelPaths {
   modelPath: string;
@@ -49,6 +55,7 @@ export interface OrchestratorConfig {
   authSecret?: string;
   googleClientId?: string;
   googleClientSecret?: string;
+  voiceTransport?: VoiceTransportRuntimeConfig;
 }
 
 function firstExisting(candidates: string[], fallback: string): string {
@@ -142,6 +149,16 @@ export function loadOrchestratorConfig(): OrchestratorConfig {
   const enMaleTokens = path.resolve(
     process.env.TTS_EN_MALE_TOKENS ?? path.join(ttsRoot, "en", "male", "tokens.txt")
   );
+
+  const rawTransport = (process.env.VOICE_TRANSPORT ?? "livekit")
+    .split("#")[0]!
+    .trim()
+    .toLowerCase() as VoiceTransportId;
+  const validTransports: VoiceTransportId[] = ["livekit", "pipecat", "jambonz", "browser_ws"];
+  const voiceTransportId: VoiceTransportId = validTransports.includes(rawTransport)
+    ? rawTransport
+    : "livekit";
+  const parsedSipPort = Number(process.env.SIP_PORT ?? "5060");
 
   return {
     host: process.env.ORCHESTRATOR_HOST ?? "127.0.0.1",
@@ -251,5 +268,20 @@ export function loadOrchestratorConfig(): OrchestratorConfig {
     authSecret: process.env.AUTH_SECRET?.trim() || undefined,
     googleClientId: process.env.GOOGLE_CLIENT_ID?.trim() || undefined,
     googleClientSecret: process.env.GOOGLE_CLIENT_SECRET?.trim() || undefined,
+    voiceTransport: {
+      transport: voiceTransportId,
+      livekitUrl: process.env.LIVEKIT_URL?.trim() || "ws://127.0.0.1:7880",
+      livekitApiKey: process.env.LIVEKIT_API_KEY?.trim() || "devkey",
+      livekitApiSecret: process.env.LIVEKIT_API_SECRET?.trim() || "secret",
+      sipPort: Number.isFinite(parsedSipPort) && parsedSipPort > 0 ? parsedSipPort : 5060,
+      sipRtpPortRange: process.env.SIP_RTP_PORT_RANGE?.trim() || "10000-20000",
+      pbxSipDomain: process.env.PBX_SIP_DOMAIN?.trim() || "",
+      pbxSipUsername: process.env.PBX_SIP_USERNAME?.trim() || "",
+      pbxSipPassword: process.env.PBX_SIP_PASSWORD?.trim() || "",
+      pbxFallbackExtension: process.env.PBX_FALLBACK_EXTENSION?.trim() || "100",
+      pipecatUrl: process.env.PIPECAT_URL?.trim() || "ws://127.0.0.1:8765",
+      jambonzWsUrl: process.env.JAMBONZ_WS_URL?.trim() || "ws://127.0.0.1:3001",
+      codecPreference: "opus",
+    },
   };
 }

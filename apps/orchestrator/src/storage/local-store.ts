@@ -3,17 +3,24 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
+  AiProviderId,
   AuthProviderKind,
   AuthUser,
   ConversationSessionSummary,
   GlossaryMatchSummary,
+  InteractionMode,
   KnowledgeChunkMatch,
   LangCode,
   LatencyMetrics,
+  MemoryEngineRuntimeConfig,
   MemoryRecord,
   SavedConversationTurn,
+  TelephonyCodec,
   UserPreferences,
   UserRole,
+  VoiceTransportId,
+  VoiceTransportPublicConfig,
+  VoiceTransportRuntimeConfig,
 } from "@voice-rag/shared";
 
 export class AuthHttpError extends Error {
@@ -67,6 +74,7 @@ interface SavedTurnRow {
   confidence: number;
   target_text: string;
   baseline_draft: string | null;
+  interaction_mode?: InteractionMode | null;
   applied_glossaries_json: string;
   applied_knowledge_json: string;
   applied_memories_json: string;
@@ -102,6 +110,25 @@ function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
+export function sanitizeDisplayName(raw: string | undefined, fallback: string): string {
+  const value = (raw ?? "").trim();
+  if (!value) return fallback;
+  if (/[<>]/.test(value) || /javascript:/i.test(value) || /\bon\w+=/i.test(value)) {
+    throw new AuthHttpError(
+      400,
+      "INVALID_DISPLAY_NAME",
+      "Display name cannot contain HTML tags or scripts."
+    );
+  }
+  return value.replace(/[\x00-\x1f\x7f"']/g, "").slice(0, 80) || fallback;
+}
+
+function maskSecretHint(secret: string): string {
+  const s = secret.trim();
+  if (s.length <= 8) return "••••••••";
+  return `${s.slice(0, 4)}••••${s.slice(-4)}`;
+}
+
 function toAuthUser(row: UserRow): AuthUser {
   return {
     id: row.id,
@@ -126,18 +153,39 @@ function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
 export class LocalPersistenceStore {
   private readonly db: DatabaseSync;
   private readonly googleClientId?: string;
+  private readonly vaultKey: Buffer;
+  private readonly authFailures = new Map<string, { count: number; resetAt: number }>();
 
   constructor(
     dbPath: string,
     opts?: {
       googleClientId?: string;
+      authSecret?: string;
     }
   ) {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     this.db = new DatabaseSync(dbPath);
     this.googleClientId = opts?.googleClientId;
     this.initSchema();
+    this.vaultKey = this.loadOrInitVaultKey(opts?.authSecret);
     this.seedPresetSuperadmin();
+  }
+
+  private loadOrInitVaultKey(explicitSecret?: string): Buffer {
+    if (explicitSecret) {
+      return crypto.createHash("sha256").update(explicitSecret).digest();
+    }
+    const existing = this.db
+      .prepare("SELECT value FROM app_meta WHERE key = 'vault_key_hex'")
+      .get() as { value: string } | undefined;
+    if (existing?.value) {
+      return Buffer.from(existing.value, "hex");
+    }
+    const generated = crypto.randomBytes(32);
+    this.db
+      .prepare("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('vault_key_hex', ?)")
+      .run(generated.toString("hex"));
+    return generated;
   }
 
   get isGoogleOAuthEnabled(): boolean {
@@ -211,7 +259,58 @@ export class LocalPersistenceStore {
         ON conversation_turns(user_id, session_id, timestamp);
       CREATE INDEX IF NOT EXISTS idx_sess_user_upd
         ON conversation_sessions(user_id, updated_at);
+
+      CREATE TABLE IF NOT EXISTS provider_credentials (
+        provider TEXT PRIMARY KEY,
+        encrypted_key TEXT NOT NULL DEFAULT '',
+        iv TEXT NOT NULL DEFAULT '',
+        auth_tag TEXT NOT NULL DEFAULT '',
+        masked_hint TEXT NOT NULL DEFAULT '',
+        base_url TEXT,
+        model TEXT,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS memory_acl (
+        memory_id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS voice_transport_config (
+        id TEXT PRIMARY KEY,
+        transport TEXT NOT NULL,
+        livekit_url TEXT NOT NULL,
+        livekit_api_key TEXT NOT NULL,
+        livekit_secret_enc TEXT NOT NULL DEFAULT '',
+        livekit_secret_iv TEXT NOT NULL DEFAULT '',
+        livekit_secret_tag TEXT NOT NULL DEFAULT '',
+        livekit_secret_hint TEXT NOT NULL DEFAULT '',
+        sip_port INTEGER NOT NULL DEFAULT 5060,
+        sip_rtp_port_range TEXT NOT NULL DEFAULT '10000-20000',
+        pbx_sip_domain TEXT NOT NULL DEFAULT '',
+        pbx_sip_username TEXT NOT NULL DEFAULT '',
+        pbx_password_enc TEXT NOT NULL DEFAULT '',
+        pbx_password_iv TEXT NOT NULL DEFAULT '',
+        pbx_password_tag TEXT NOT NULL DEFAULT '',
+        pbx_password_hint TEXT NOT NULL DEFAULT '',
+        pbx_fallback_extension TEXT NOT NULL DEFAULT '100',
+        pipecat_url TEXT NOT NULL,
+        jambonz_ws_url TEXT NOT NULL,
+        codec_preference TEXT NOT NULL DEFAULT 'opus',
+        updated_at INTEGER NOT NULL
+      );
     `);
+
+    const cols = this.db
+      .prepare("PRAGMA table_info(conversation_turns)")
+      .all() as { name: string }[];
+    if (!cols.some((c) => c.name === "interaction_mode")) {
+      this.db.exec(
+        "ALTER TABLE conversation_turns ADD COLUMN interaction_mode TEXT DEFAULT 'translate'"
+      );
+    }
   }
 
   private seedPresetSuperadmin(): void {
@@ -276,8 +375,44 @@ export class LocalPersistenceStore {
     return { token, user: toAuthUser(user) };
   }
 
-  loginWithEmail(rawEmail: string, password: string): { token: string; user: AuthUser } {
+  private assertNotRateLimited(key: string): void {
+    const now = Date.now();
+    const rec = this.authFailures.get(key);
+    if (!rec) return;
+    if (rec.resetAt <= now) {
+      this.authFailures.delete(key);
+      return;
+    }
+    if (rec.count >= 5) {
+      const waitSec = Math.max(1, Math.ceil((rec.resetAt - now) / 1000));
+      throw new AuthHttpError(
+        429,
+        "TOO_MANY_ATTEMPTS",
+        `Too many failed attempts. Try again in ${waitSec}s.`
+      );
+    }
+  }
+
+  private recordFailure(key: string): void {
+    const now = Date.now();
+    const windowMs = 5 * 60 * 1000;
+    const rec = this.authFailures.get(key);
+    if (!rec || rec.resetAt <= now) {
+      this.authFailures.set(key, { count: 1, resetAt: now + windowMs });
+    } else {
+      rec.count++;
+    }
+  }
+
+  private resetFailures(key: string): void {
+    this.authFailures.delete(key);
+  }
+
+  loginWithEmail(rawEmail: string, password: string, rateKey?: string): { token: string; user: AuthUser } {
     const email = normalizeEmail(rawEmail);
+    const bucket = `${rateKey ?? "local"}:${email}`;
+    this.assertNotRateLimited(bucket);
+
     if (!email || !password) {
       throw new AuthHttpError(400, "INVALID_CREDENTIALS", "Email and password are required.");
     }
@@ -287,9 +422,11 @@ export class LocalPersistenceStore {
       .get(email) as UserRow | undefined;
 
     if (!row || !verifyPassword(password, row.password_salt, row.password_hash)) {
+      this.recordFailure(bucket);
       throw new AuthHttpError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
     }
 
+    this.resetFailures(bucket);
     return this.issueSession(row);
   }
 
@@ -321,8 +458,10 @@ export class LocalPersistenceStore {
     const id = `usr_${crypto.randomUUID().slice(0, 12)}`;
     const salt = crypto.randomBytes(16).toString("hex");
     const hash = hashPassword(params.password, salt);
-    const displayName =
-      params.displayName?.trim() || email.split("@")[0] || "User";
+    const displayName = sanitizeDisplayName(
+      params.displayName,
+      email.split("@")[0] || "User"
+    );
 
     this.db
       .prepare(
@@ -422,18 +561,24 @@ export class LocalPersistenceStore {
         .prepare(
           "UPDATE users SET display_name = ?, google_sub = COALESCE(?, google_sub), updated_at = ? WHERE id = ?"
         )
-        .run(params.displayName || existing.display_name, params.googleSub, now, existing.id);
+        .run(
+          sanitizeDisplayName(params.displayName, existing.display_name),
+          params.googleSub,
+          now,
+          existing.id
+        );
       const updated = this.requireUserRowById(existing.id);
       return this.issueSession(updated);
     }
 
     const id = `usr_${crypto.randomUUID().slice(0, 12)}`;
+    const safeDisplay = sanitizeDisplayName(params.displayName, "Gmail User");
     this.db
       .prepare(
         `INSERT INTO users (id, email, display_name, role, auth_provider, password_hash, password_salt, google_sub, created_at, updated_at)
          VALUES (?, ?, ?, 'user', 'gmail', '', '', ?, ?, ?)`
       )
-      .run(id, email, params.displayName || "Gmail User", params.googleSub, now, now);
+      .run(id, email, safeDisplay, params.googleSub, now, now);
 
     const created = this.requireUserRowById(id);
     return this.issueSession(created);
@@ -523,14 +668,18 @@ export class LocalPersistenceStore {
       throw new AuthHttpError(404, "USER_NOT_FOUND", "Account not found.");
     }
 
+    const pwdBucket = `pwd:${userId}`;
+    this.assertNotRateLimited(pwdBucket);
     if (user.password_hash) {
       if (!params.currentPassword || !verifyPassword(params.currentPassword, user.password_salt, user.password_hash)) {
+        this.recordFailure(pwdBucket);
         throw new AuthHttpError(
           401,
           "INVALID_PASSWORD",
           "Current password does not match."
         );
       }
+      this.resetFailures(pwdBucket);
     }
 
     const salt = crypto.randomBytes(16).toString("hex");
@@ -557,6 +706,7 @@ export class LocalPersistenceStore {
   // Local Conversation Persistence & User Preferences
   // =========================================================================
   saveConversationTurn(turn: SavedConversationTurn): void {
+    this.assertSessionOwnership(turn.userId, "user", turn.sessionId);
     const title = turn.sourceText.trim().slice(0, 64) || "Voice Conversation";
     const existingSess = this.db
       .prepare("SELECT session_id FROM conversation_sessions WHERE session_id = ?")
@@ -589,9 +739,9 @@ export class LocalPersistenceStore {
       .prepare(
         `INSERT OR REPLACE INTO conversation_turns (
           turn_id, session_id, user_id, src_lang, tgt_lang, source_text, confidence,
-          target_text, baseline_draft, applied_glossaries_json, applied_knowledge_json,
+          target_text, baseline_draft, interaction_mode, applied_glossaries_json, applied_knowledge_json,
           applied_memories_json, metrics_json, timestamp
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         turn.turnId,
@@ -603,6 +753,7 @@ export class LocalPersistenceStore {
         turn.confidence,
         turn.targetText,
         turn.baselineDraft ?? null,
+        turn.interactionMode ?? "translate",
         JSON.stringify(turn.appliedGlossaries ?? []),
         JSON.stringify(turn.appliedKnowledge ?? []),
         JSON.stringify(turn.appliedMemories ?? []),
@@ -655,6 +806,10 @@ export class LocalPersistenceStore {
       confidence: r.confidence,
       targetText: r.target_text,
       baselineDraft: r.baseline_draft ?? undefined,
+      interactionMode:
+        r.interaction_mode === "conversation" || r.interaction_mode === "translate"
+          ? r.interaction_mode
+          : undefined,
       appliedGlossaries: safeJsonParse<GlossaryMatchSummary[]>(r.applied_glossaries_json, []),
       appliedKnowledge: safeJsonParse<KnowledgeChunkMatch[]>(r.applied_knowledge_json, []),
       appliedMemories: safeJsonParse<MemoryRecord[]>(r.applied_memories_json, []),
@@ -670,19 +825,30 @@ export class LocalPersistenceStore {
     return Number(res.changes ?? 0);
   }
 
+  listOwnedMemoryIds(userId: string): string[] {
+    const rows = this.db
+      .prepare("SELECT memory_id FROM memory_acl WHERE user_id = ?")
+      .all(userId) as { memory_id: string }[];
+    return rows.map((r) => r.memory_id);
+  }
+
   clearAllUserData(userId: string): {
     removedSessions: number;
     removedTurns: number;
+    ownedMemoryIds: string[];
   } {
+    const ownedMemoryIds = this.listOwnedMemoryIds(userId);
     const turnsRes = this.db
       .prepare("DELETE FROM conversation_turns WHERE user_id = ?")
       .run(userId);
     const sessRes = this.db
       .prepare("DELETE FROM conversation_sessions WHERE user_id = ?")
       .run(userId);
+    this.db.prepare("DELETE FROM memory_acl WHERE user_id = ?").run(userId);
     return {
       removedTurns: Number(turnsRes.changes ?? 0),
       removedSessions: Number(sessRes.changes ?? 0),
+      ownedMemoryIds,
     };
   }
 
@@ -701,6 +867,413 @@ export class LocalPersistenceStore {
       )
       .run(userId, JSON.stringify(merged), Date.now());
     return merged;
+  }
+
+  // =========================================================================
+  // Encrypted Server-Side API Key Vault (No Raw Keys Stored in Browser)
+  // =========================================================================
+  private encryptSecret(plainText: string): {
+    encryptedKey: string;
+    iv: string;
+    authTag: string;
+  } {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv("aes-256-gcm", this.vaultKey, iv);
+    const enc = Buffer.concat([cipher.update(plainText, "utf8"), cipher.final()]);
+    return {
+      encryptedKey: enc.toString("base64"),
+      iv: iv.toString("base64"),
+      authTag: cipher.getAuthTag().toString("base64"),
+    };
+  }
+
+  private decryptSecret(encB64: string, ivB64: string, tagB64: string): string | undefined {
+    if (!encB64 || !ivB64 || !tagB64) return undefined;
+    try {
+      const decipher = crypto.createDecipheriv(
+        "aes-256-gcm",
+        this.vaultKey,
+        Buffer.from(ivB64, "base64")
+      );
+      decipher.setAuthTag(Buffer.from(tagB64, "base64"));
+      const plain = Buffer.concat([
+        decipher.update(Buffer.from(encB64, "base64")),
+        decipher.final(),
+      ]);
+      return plain.toString("utf8");
+    } catch {
+      return undefined;
+    }
+  }
+
+  saveProviderCredential(params: {
+    provider: AiProviderId;
+    apiKey?: string;
+    baseUrl?: string;
+    model?: string;
+  }): void {
+    const existing = this.db
+      .prepare("SELECT * FROM provider_credentials WHERE provider = ?")
+      .get(params.provider) as
+      | {
+          encrypted_key: string;
+          iv: string;
+          auth_tag: string;
+          masked_hint: string;
+          base_url: string | null;
+          model: string | null;
+        }
+      | undefined;
+
+    let encryptedKey = existing?.encrypted_key ?? "";
+    let iv = existing?.iv ?? "";
+    let authTag = existing?.auth_tag ?? "";
+    let maskedHint = existing?.masked_hint ?? "";
+
+    if (params.apiKey && params.apiKey.trim().length > 0) {
+      const clean = params.apiKey.trim();
+      const enc = this.encryptSecret(clean);
+      encryptedKey = enc.encryptedKey;
+      iv = enc.iv;
+      authTag = enc.authTag;
+      maskedHint = maskSecretHint(clean);
+    }
+
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO provider_credentials
+         (provider, encrypted_key, iv, auth_tag, masked_hint, base_url, model, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        params.provider,
+        encryptedKey,
+        iv,
+        authTag,
+        maskedHint,
+        params.baseUrl ?? existing?.base_url ?? null,
+        params.model ?? existing?.model ?? null,
+        Date.now()
+      );
+  }
+
+  getDecryptedProviderKeys(): Partial<Record<AiProviderId, string>> {
+    const rows = this.db
+      .prepare("SELECT provider, encrypted_key, iv, auth_tag FROM provider_credentials")
+      .all() as { provider: AiProviderId; encrypted_key: string; iv: string; auth_tag: string }[];
+    const out: Partial<Record<AiProviderId, string>> = {};
+    for (const r of rows) {
+      const dec = this.decryptSecret(r.encrypted_key, r.iv, r.auth_tag);
+      if (dec) out[r.provider] = dec;
+    }
+    return out;
+  }
+
+  getPublicProviderHints(): Partial<Record<AiProviderId, { hasKey: boolean; maskedHint: string; baseUrl?: string; model?: string }>> {
+    const rows = this.db
+      .prepare("SELECT provider, encrypted_key, masked_hint, base_url, model FROM provider_credentials")
+      .all() as {
+      provider: AiProviderId;
+      encrypted_key: string;
+      masked_hint: string;
+      base_url: string | null;
+      model: string | null;
+    }[];
+    const out: Partial<Record<AiProviderId, { hasKey: boolean; maskedHint: string; baseUrl?: string; model?: string }>> = {};
+    for (const r of rows) {
+      out[r.provider] = {
+        hasKey: Boolean(r.encrypted_key),
+        maskedHint: r.masked_hint,
+        baseUrl: r.base_url ?? undefined,
+        model: r.model ?? undefined,
+      };
+    }
+    return out;
+  }
+
+  // =========================================================================
+  // IDOR Ownership ACL & Memory Custom Order
+  // =========================================================================
+  assertSessionOwnership(userId: string, role: UserRole, sessionId: string): void {
+    const row = this.db
+      .prepare("SELECT user_id FROM conversation_sessions WHERE session_id = ?")
+      .get(sessionId) as { user_id: string } | undefined;
+    if (row && row.user_id !== userId && role !== "superadmin") {
+      throw new AuthHttpError(403, "FORBIDDEN", "You do not have access to this session.");
+    }
+  }
+
+  recordMemoryOwner(memoryId: string, userId: string): void {
+    const maxOrder = this.db
+      .prepare("SELECT COALESCE(MAX(sort_order), 0) AS m FROM memory_acl WHERE user_id = ?")
+      .get(userId) as { m: number };
+    this.db
+      .prepare(
+        "INSERT OR REPLACE INTO memory_acl (memory_id, user_id, sort_order, created_at) VALUES (?, ?, ?, ?)"
+      )
+      .run(memoryId, userId, Number(maxOrder.m ?? 0) + 1, Date.now());
+  }
+
+  assertMemoryOwnership(userId: string, role: UserRole, memoryId: string): void {
+    const row = this.db
+      .prepare("SELECT user_id FROM memory_acl WHERE memory_id = ?")
+      .get(memoryId) as { user_id: string } | undefined;
+    if (!row && role !== "superadmin") {
+      throw new AuthHttpError(403, "FORBIDDEN", "You do not have permission to modify this memory.");
+    }
+    if (row && row.user_id !== userId && role !== "superadmin") {
+      throw new AuthHttpError(403, "FORBIDDEN", "You do not have permission to modify this memory.");
+    }
+  }
+
+  deleteMemoryAcl(memoryId: string): void {
+    this.db.prepare("DELETE FROM memory_acl WHERE memory_id = ?").run(memoryId);
+  }
+
+  updateMemoryOrder(userId: string, orderedMemoryIds: string[]): void {
+    const stmt = this.db.prepare(
+      "UPDATE memory_acl SET sort_order = ? WHERE memory_id = ? AND user_id = ?"
+    );
+    orderedMemoryIds.forEach((memId, idx) => {
+      stmt.run(idx, memId, userId);
+    });
+  }
+
+  filterAndOrderUserMemories(
+    userId: string,
+    role: UserRole,
+    memories: MemoryRecord[]
+  ): MemoryRecord[] {
+    const aclRows = this.db
+      .prepare("SELECT memory_id, user_id, sort_order FROM memory_acl")
+      .all() as { memory_id: string; user_id: string; sort_order: number }[];
+    const aclMap = new Map(aclRows.map((r) => [r.memory_id, r]));
+
+    return memories
+      .filter((m) => {
+        if (role === "superadmin") return true;
+        const entry = aclMap.get(m.memory_id);
+        return entry ? entry.user_id === userId : false;
+      })
+      .sort((a, b) => {
+        const oa = aclMap.get(a.memory_id)?.sort_order;
+        const ob = aclMap.get(b.memory_id)?.sort_order;
+        if (oa !== undefined && ob !== undefined && oa !== ob) return oa - ob;
+        return b.timestamp - a.timestamp;
+      });
+  }
+
+  saveMemoryEngineConfig(config: MemoryEngineRuntimeConfig): void {
+    this.db
+      .prepare(
+        "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('memory_engine_config', ?)"
+      )
+      .run(JSON.stringify(config));
+  }
+
+  getMemoryEngineConfig(): MemoryEngineRuntimeConfig | null {
+    const row = this.db
+      .prepare("SELECT value FROM app_meta WHERE key = 'memory_engine_config'")
+      .get() as { value: string } | undefined;
+    return safeJsonParse<MemoryEngineRuntimeConfig | null>(row?.value, null);
+  }
+
+  saveVoiceTransportConfig(
+    input: Partial<VoiceTransportRuntimeConfig>,
+    defaults: VoiceTransportRuntimeConfig
+  ): { runtime: VoiceTransportRuntimeConfig; pub: VoiceTransportPublicConfig } {
+    const existing = this.db
+      .prepare("SELECT * FROM voice_transport_config WHERE id = 'default'")
+      .get() as
+      | {
+          transport: VoiceTransportId;
+          livekit_url: string;
+          livekit_api_key: string;
+          livekit_secret_enc: string;
+          livekit_secret_iv: string;
+          livekit_secret_tag: string;
+          livekit_secret_hint: string;
+          sip_port: number;
+          sip_rtp_port_range: string;
+          pbx_sip_domain: string;
+          pbx_sip_username: string;
+          pbx_password_enc: string;
+          pbx_password_iv: string;
+          pbx_password_tag: string;
+          pbx_password_hint: string;
+          pbx_fallback_extension: string;
+          pipecat_url: string;
+          jambonz_ws_url: string;
+          codec_preference: TelephonyCodec;
+        }
+      | undefined;
+
+    let lkEnc = existing?.livekit_secret_enc ?? "";
+    let lkIv = existing?.livekit_secret_iv ?? "";
+    let lkTag = existing?.livekit_secret_tag ?? "";
+    let lkHint = existing?.livekit_secret_hint ?? "";
+    if (input.livekitApiSecret !== undefined && input.livekitApiSecret.trim().length > 0) {
+      const clean = input.livekitApiSecret.trim();
+      const enc = this.encryptSecret(clean);
+      lkEnc = enc.encryptedKey;
+      lkIv = enc.iv;
+      lkTag = enc.authTag;
+      lkHint = maskSecretHint(clean);
+    }
+
+    let pbxEnc = existing?.pbx_password_enc ?? "";
+    let pbxIv = existing?.pbx_password_iv ?? "";
+    let pbxTag = existing?.pbx_password_tag ?? "";
+    let pbxHint = existing?.pbx_password_hint ?? "";
+    if (input.pbxSipPassword !== undefined && input.pbxSipPassword.trim().length > 0) {
+      const clean = input.pbxSipPassword.trim();
+      const enc = this.encryptSecret(clean);
+      pbxEnc = enc.encryptedKey;
+      pbxIv = enc.iv;
+      pbxTag = enc.authTag;
+      pbxHint = maskSecretHint(clean);
+    }
+
+    const transport = input.transport ?? existing?.transport ?? defaults.transport;
+    const livekitUrl =
+      input.livekitUrl?.trim() || existing?.livekit_url || defaults.livekitUrl;
+    const livekitApiKey =
+      input.livekitApiKey?.trim() || existing?.livekit_api_key || defaults.livekitApiKey;
+    const sipPort = input.sipPort ?? existing?.sip_port ?? defaults.sipPort;
+    const sipRtpPortRange =
+      input.sipRtpPortRange?.trim() ||
+      existing?.sip_rtp_port_range ||
+      defaults.sipRtpPortRange;
+    const pbxSipDomain =
+      input.pbxSipDomain !== undefined
+        ? input.pbxSipDomain.trim()
+        : existing?.pbx_sip_domain ?? defaults.pbxSipDomain;
+    const pbxSipUsername =
+      input.pbxSipUsername !== undefined
+        ? input.pbxSipUsername.trim()
+        : existing?.pbx_sip_username ?? defaults.pbxSipUsername;
+    const pbxFallbackExtension =
+      input.pbxFallbackExtension?.trim() ||
+      existing?.pbx_fallback_extension ||
+      defaults.pbxFallbackExtension;
+    const pipecatUrl =
+      input.pipecatUrl?.trim() || existing?.pipecat_url || defaults.pipecatUrl;
+    const jambonzWsUrl =
+      input.jambonzWsUrl?.trim() || existing?.jambonz_ws_url || defaults.jambonzWsUrl;
+    const codecPreference: TelephonyCodec =
+      input.codecPreference ?? existing?.codec_preference ?? defaults.codecPreference ?? "opus";
+
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO voice_transport_config (
+          id, transport, livekit_url, livekit_api_key,
+          livekit_secret_enc, livekit_secret_iv, livekit_secret_tag, livekit_secret_hint,
+          sip_port, sip_rtp_port_range, pbx_sip_domain, pbx_sip_username,
+          pbx_password_enc, pbx_password_iv, pbx_password_tag, pbx_password_hint,
+          pbx_fallback_extension, pipecat_url, jambonz_ws_url, codec_preference, updated_at
+        ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        transport,
+        livekitUrl,
+        livekitApiKey,
+        lkEnc,
+        lkIv,
+        lkTag,
+        lkHint,
+        sipPort,
+        sipRtpPortRange,
+        pbxSipDomain,
+        pbxSipUsername,
+        pbxEnc,
+        pbxIv,
+        pbxTag,
+        pbxHint,
+        pbxFallbackExtension,
+        pipecatUrl,
+        jambonzWsUrl,
+        codecPreference,
+        Date.now()
+      );
+
+    return this.getVoiceTransportConfig(defaults);
+  }
+
+  getVoiceTransportConfig(defaults: VoiceTransportRuntimeConfig): {
+    runtime: VoiceTransportRuntimeConfig;
+    pub: VoiceTransportPublicConfig;
+  } {
+    const row = this.db
+      .prepare("SELECT * FROM voice_transport_config WHERE id = 'default'")
+      .get() as
+      | {
+          transport: VoiceTransportId;
+          livekit_url: string;
+          livekit_api_key: string;
+          livekit_secret_enc: string;
+          livekit_secret_iv: string;
+          livekit_secret_tag: string;
+          livekit_secret_hint: string;
+          sip_port: number;
+          sip_rtp_port_range: string;
+          pbx_sip_domain: string;
+          pbx_sip_username: string;
+          pbx_password_enc: string;
+          pbx_password_iv: string;
+          pbx_password_tag: string;
+          pbx_password_hint: string;
+          pbx_fallback_extension: string;
+          pipecat_url: string;
+          jambonz_ws_url: string;
+          codec_preference: TelephonyCodec;
+        }
+      | undefined;
+
+    const decryptedLkSecret = row?.livekit_secret_enc
+      ? this.decryptSecret(row.livekit_secret_enc, row.livekit_secret_iv, row.livekit_secret_tag)
+      : undefined;
+    const decryptedPbxPassword = row?.pbx_password_enc
+      ? this.decryptSecret(row.pbx_password_enc, row.pbx_password_iv, row.pbx_password_tag)
+      : undefined;
+
+    const effectiveLkSecret = decryptedLkSecret ?? defaults.livekitApiSecret ?? "";
+    const effectivePbxPassword = decryptedPbxPassword ?? defaults.pbxSipPassword ?? "";
+
+    const runtime: VoiceTransportRuntimeConfig = {
+      transport: row?.transport ?? defaults.transport,
+      livekitUrl: row?.livekit_url ?? defaults.livekitUrl,
+      livekitApiKey: row?.livekit_api_key ?? defaults.livekitApiKey,
+      livekitApiSecret: effectiveLkSecret,
+      sipPort: row?.sip_port ?? defaults.sipPort,
+      sipRtpPortRange: row?.sip_rtp_port_range ?? defaults.sipRtpPortRange,
+      pbxSipDomain: row?.pbx_sip_domain ?? defaults.pbxSipDomain,
+      pbxSipUsername: row?.pbx_sip_username ?? defaults.pbxSipUsername,
+      pbxSipPassword: effectivePbxPassword,
+      pbxFallbackExtension: row?.pbx_fallback_extension ?? defaults.pbxFallbackExtension,
+      pipecatUrl: row?.pipecat_url ?? defaults.pipecatUrl,
+      jambonzWsUrl: row?.jambonz_ws_url ?? defaults.jambonzWsUrl,
+      codecPreference: row?.codec_preference ?? defaults.codecPreference ?? "opus",
+    };
+
+    const pub: VoiceTransportPublicConfig = {
+      transport: runtime.transport,
+      livekitUrl: runtime.livekitUrl,
+      livekitApiKey: runtime.livekitApiKey,
+      hasLivekitSecret: Boolean(effectiveLkSecret),
+      livekitSecretHint: row?.livekit_secret_hint || (effectiveLkSecret ? maskSecretHint(effectiveLkSecret) : ""),
+      sipPort: runtime.sipPort,
+      sipRtpPortRange: runtime.sipRtpPortRange,
+      pbxSipDomain: runtime.pbxSipDomain,
+      pbxSipUsername: runtime.pbxSipUsername,
+      hasPbxPassword: Boolean(effectivePbxPassword),
+      pbxPasswordHint: row?.pbx_password_hint || (effectivePbxPassword ? maskSecretHint(effectivePbxPassword) : ""),
+      pbxFallbackExtension: runtime.pbxFallbackExtension,
+      pipecatUrl: runtime.pipecatUrl,
+      jambonzWsUrl: runtime.jambonzWsUrl,
+      codecPreference: runtime.codecPreference ?? "opus",
+    };
+
+    return { runtime, pub };
   }
 
   close(): void {

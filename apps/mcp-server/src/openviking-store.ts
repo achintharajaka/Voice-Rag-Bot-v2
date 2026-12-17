@@ -16,13 +16,17 @@ import {
   type KnowledgeDocumentSummary,
   type KnowledgeSourceType,
   type LangCode,
+  type MemoryEngineId,
+  type MemoryEngineInsights,
+  type MemoryEngineRuntimeConfig,
   type MemoryRecord,
   type RetrieveContextInput,
   type RetrieveContextResult,
   type SessionTurnSummary,
 } from "@voice-rag/shared";
 import type { EmbeddingProvider } from "./embeddings.js";
-import { parseKnowledgeInput } from "./knowledge-ingestor.js";
+import { parseKnowledgeInput, sanitizeSourceName } from "./knowledge-ingestor.js";
+import { MemoryEngineManager } from "./memory-engines.js";
 import { SEED_GLOSSARIES } from "./seed-glossaries.js";
 
 const GLOSSARIES_TABLE = "viking_glossaries";
@@ -82,6 +86,14 @@ interface StoredMemoryRow extends Record<string, unknown> {
 
 function escapeSql(value: string): string {
   return value.replace(/'/g, "''");
+}
+
+function assertSafeIdentifier(value: string, fieldName: string): string {
+  const trimmed = String(value ?? "").trim();
+  if (!trimmed || trimmed.length > 128 || !/^[a-zA-Z0-9_-]+$/.test(trimmed)) {
+    throw new Error(`Invalid identifier for ${fieldName}`);
+  }
+  return trimmed;
 }
 
 function normalizeForMatch(text: string): string {
@@ -195,6 +207,7 @@ export class OpenVikingStore {
   private turnsTable: lancedb.Table | null = null;
   private documentsTable: lancedb.Table | null = null;
   private memoriesTable: lancedb.Table | null = null;
+  private memoryEngines: MemoryEngineManager | null = null;
   private glossaryCache: StoredGlossaryRow[] = [];
   private initPromise: Promise<void> | null = null;
 
@@ -209,6 +222,7 @@ export class OpenVikingStore {
     this.initPromise = (async () => {
       await fs.mkdir(this.dbPath, { recursive: true });
       await this.embeddings.init();
+      this.memoryEngines = new MemoryEngineManager(this.dbPath, this.embeddings);
       this.db = await lancedb.connect(this.dbPath);
 
       const names = await this.db.tableNames();
@@ -267,6 +281,7 @@ export class OpenVikingStore {
 
     const normalized: GlossaryRecord = {
       ...entry,
+      id: assertSafeIdentifier(entry.id, "glossary.id"),
       uri: entry.uri ?? buildGlossaryUri(entry.domain, entry.dialect),
     };
     const [row] = await this.buildGlossaryRows([normalized]);
@@ -302,8 +317,9 @@ export class OpenVikingStore {
       ? Buffer.from(params.bufferBase64, "base64")
       : undefined;
 
+    const safeSourceName = sanitizeSourceName(params.sourceName);
     const parsed = await parseKnowledgeInput({
-      sourceName: params.sourceName,
+      sourceName: safeSourceName,
       sourceType: params.sourceType,
       textContent: params.textContent,
       buffer,
@@ -318,7 +334,7 @@ export class OpenVikingStore {
       const rows: StoredDocumentRow[] = parsed.chunks.map((content, idx) => ({
         chunk_id: `${sourceId}_c${idx}`,
         source_id: sourceId,
-        source_name: params.sourceName,
+        source_name: safeSourceName,
         source_type: parsed.sourceType,
         uri,
         chunk_index: idx,
@@ -344,16 +360,27 @@ export class OpenVikingStore {
       glossariesAdded++;
     }
 
+    const summary: KnowledgeDocumentSummary = {
+      source_id: sourceId,
+      source_name: safeSourceName,
+      source_type: parsed.sourceType,
+      uri,
+      chunk_count: parsed.chunks.length,
+      created_at: createdAt,
+      preview: parsed.chunks[0]?.slice(0, 180) ?? "",
+    };
+
+    if (this.memoryEngines) {
+      await this.memoryEngines.onKnowledgeIngested({
+        sourceId,
+        sourceName: safeSourceName,
+        preview: summary.preview,
+        timestamp: createdAt,
+      });
+    }
+
     return {
-      summary: {
-        source_id: sourceId,
-        source_name: params.sourceName,
-        source_type: parsed.sourceType,
-        uri,
-        chunk_count: parsed.chunks.length,
-        created_at: createdAt,
-        preview: parsed.chunks[0]?.slice(0, 180) ?? "",
-      },
+      summary,
       glossariesAdded,
     };
   }
@@ -408,23 +435,25 @@ export class OpenVikingStore {
   }
 
   async getKnowledgeDocument(sourceId: string): Promise<StoredDocumentRow[]> {
+    const safeId = assertSafeIdentifier(sourceId, "source_id");
     await this.init();
     if (!this.documentsTable) return [];
     const rows = (await this.documentsTable
       .query()
-      .where(`source_id = '${escapeSql(sourceId)}'`)
+      .where(`source_id = '${escapeSql(safeId)}'`)
       .toArray()) as StoredDocumentRow[];
     return rows.sort((a, b) => a.chunk_index - b.chunk_index);
   }
 
   async deleteKnowledgeSource(sourceId: string): Promise<number> {
+    const safeId = assertSafeIdentifier(sourceId, "source_id");
     await this.init();
     if (!this.documentsTable) return 0;
     const before = await this.documentsTable.countRows(
-      `source_id = '${escapeSql(sourceId)}'`
+      `source_id = '${escapeSql(safeId)}'`
     );
     if (before > 0) {
-      await this.documentsTable.delete(`source_id = '${escapeSql(sourceId)}'`);
+      await this.documentsTable.delete(`source_id = '${escapeSql(safeId)}'`);
     }
     return before;
   }
@@ -442,20 +471,40 @@ export class OpenVikingStore {
     await this.init();
     if (!this.db) throw new Error("LanceDB not initialized");
 
+    const cleanTitle = params.title.trim().slice(0, 140);
+    const cleanContent = params.content.trim().slice(0, 2000);
+
+    // Idempotency guard: avoid duplicating identical title+content in the same session
+    if (this.memoriesTable) {
+      const safeSess = assertSafeIdentifier(params.sessionId, "session_id");
+      const existing = (await this.memoriesTable
+        .query()
+        .where(`session_id = '${escapeSql(safeSess)}'`)
+        .toArray()) as StoredMemoryRow[];
+      const dup = existing.find(
+        (m) =>
+          m.title.trim() === cleanTitle &&
+          m.content.trim() === cleanContent
+      );
+      if (dup) {
+        return toMemoryRecord(dup);
+      }
+    }
+
     const memoryId = `mem_${crypto.randomUUID().slice(0, 12)}`;
     const uri = buildMemoryUri(memoryId);
     const timestamp = Date.now();
     const tags = params.tags ?? [];
     const vector = await this.embeddings.embed(
-      `${params.title} ${params.content} ${tags.join(" ")}`
+      `${cleanTitle} ${cleanContent} ${tags.join(" ")}`
     );
 
     const row: StoredMemoryRow = {
       memory_id: memoryId,
-      session_id: params.sessionId,
+      session_id: assertSafeIdentifier(params.sessionId, "session_id"),
       uri,
-      title: params.title,
-      content: params.content,
+      title: cleanTitle,
+      content: cleanContent,
       tags_json: JSON.stringify(tags),
       lang: params.lang ?? "",
       timestamp,
@@ -468,29 +517,47 @@ export class OpenVikingStore {
       await this.memoriesTable.add([row]);
     }
 
+    if (this.memoryEngines) {
+      await this.memoryEngines.onMemorySaved(
+        {
+          memoryId,
+          sessionId: row.session_id,
+          title: cleanTitle,
+          content: cleanContent,
+          tags,
+          lang: params.lang,
+          timestamp,
+        },
+        vector
+      );
+    }
+
     return toMemoryRecord(row);
   }
 
   async listMemories(sessionId?: string): Promise<MemoryRecord[]> {
+    const safeSess = sessionId ? assertSafeIdentifier(sessionId, "session_id") : undefined;
     await this.init();
     if (!this.memoriesTable) return [];
     const query = this.memoriesTable.query();
-    if (sessionId) {
-      query.where(`session_id = '${escapeSql(sessionId)}'`);
+    if (safeSess) {
+      query.where(`session_id = '${escapeSql(safeSess)}'`);
     }
     const rows = (await query.toArray()) as StoredMemoryRow[];
     return rows.map(toMemoryRecord).sort((a, b) => b.timestamp - a.timestamp);
   }
 
   async deleteMemory(memoryId: string): Promise<number> {
+    const safeMemId = assertSafeIdentifier(memoryId, "memory_id");
     await this.init();
     if (!this.memoriesTable) return 0;
     const before = await this.memoriesTable.countRows(
-      `memory_id = '${escapeSql(memoryId)}'`
+      `memory_id = '${escapeSql(safeMemId)}'`
     );
     if (before > 0) {
-      await this.memoriesTable.delete(`memory_id = '${escapeSql(memoryId)}'`);
+      await this.memoriesTable.delete(`memory_id = '${escapeSql(safeMemId)}'`);
     }
+    this.memoryEngines?.deleteMemory(safeMemId);
     return before;
   }
 
@@ -650,7 +717,8 @@ export class OpenVikingStore {
 
     if (this.turnsTable) {
       const cutoff = this.getTtlCutoffMs();
-      const whereClause = `session_id = '${escapeSql(input.session_id)}' AND timestamp >= ${cutoff}`;
+      const safeSess = assertSafeIdentifier(input.session_id, "session_id");
+      const whereClause = `session_id = '${escapeSql(safeSess)}' AND timestamp >= ${cutoff}`;
 
       const sessionRows = (await this.turnsTable
         .query()
@@ -678,7 +746,7 @@ export class OpenVikingStore {
       }
     }
 
-    return {
+    const baseResult: RetrieveContextResult = {
       glossary_matches: rankedGlossaries,
       knowledge_matches,
       memory_matches,
@@ -687,6 +755,22 @@ export class OpenVikingStore {
       retrieval_ms: Math.round(performance.now() - start),
       uris_queried: urisQueried,
     };
+
+    if (this.memoryEngines) {
+      const enriched = await this.memoryEngines.enrichContext({
+        queryText: input.source_text,
+        queryVector,
+        sessionId: input.session_id,
+        baseResult,
+        overrideEngine: input.memory_engine,
+      });
+      return {
+        ...enriched,
+        retrieval_ms: Math.round(performance.now() - start),
+      };
+    }
+
+    return baseResult;
   }
 
   async appendSessionTurn(input: AppendSessionTurnInput): Promise<SessionTurnSummary> {
@@ -731,30 +815,66 @@ export class OpenVikingStore {
       await this.turnsTable.add([row]);
     }
 
+    if (this.memoryEngines) {
+      await this.memoryEngines.onTurnAppended({
+        sessionId: input.session_id,
+        turnId: input.turn_id,
+        srcLang: input.src_lang,
+        tgtLang: input.tgt_lang,
+        rawText: input.raw_asr_text,
+        replyText: input.refined_target_text,
+        interactionMode: input.interaction_mode,
+        timestamp,
+      });
+    }
+
     return toSessionTurnSummary(row);
   }
 
   async getSessionTurns(sessionId: string): Promise<SessionTurnSummary[]> {
+    const safeSess = assertSafeIdentifier(sessionId, "session_id");
     await this.init();
     if (!this.turnsTable) return [];
     const cutoff = this.getTtlCutoffMs();
     const rows = (await this.turnsTable
       .query()
-      .where(`session_id = '${escapeSql(sessionId)}' AND timestamp >= ${cutoff}`)
+      .where(`session_id = '${escapeSql(safeSess)}' AND timestamp >= ${cutoff}`)
       .toArray()) as StoredTurnRow[];
     return rows.map(toSessionTurnSummary).sort((a, b) => a.turn_index - b.turn_index);
   }
 
   async purgeSession(sessionId: string): Promise<number> {
+    const safeSess = assertSafeIdentifier(sessionId, "session_id");
     await this.init();
+    this.memoryEngines?.purgeSession(safeSess);
     if (!this.turnsTable) return 0;
     const before = await this.turnsTable.countRows(
-      `session_id = '${escapeSql(sessionId)}'`
+      `session_id = '${escapeSql(safeSess)}'`
     );
     if (before > 0) {
-      await this.turnsTable.delete(`session_id = '${escapeSql(sessionId)}'`);
+      await this.turnsTable.delete(`session_id = '${escapeSql(safeSess)}'`);
     }
     return before;
+  }
+
+  async getMemoryEngineStatus() {
+    await this.init();
+    return this.memoryEngines!.getConfig();
+  }
+
+  async setMemoryEngineConfig(next: Partial<MemoryEngineRuntimeConfig>) {
+    await this.init();
+    return this.memoryEngines!.setConfig(next);
+  }
+
+  async testMemoryEngineConnection(externalUrl?: string, engine?: MemoryEngineId) {
+    await this.init();
+    return this.memoryEngines!.testExternalConnection(externalUrl, engine);
+  }
+
+  async getMemoryEngineInsights(): Promise<MemoryEngineInsights> {
+    await this.init();
+    return this.memoryEngines!.getInsights();
   }
 
   async purgeExpiredSessions(): Promise<number> {
@@ -801,6 +921,8 @@ export class OpenVikingStore {
       this.glossaryCache = this.glossaryCache.filter((g) => seedIds.has(g.id));
     }
 
+    this.memoryEngines?.purgeAllData();
+
     return {
       removedTurns,
       removedDocuments,
@@ -814,6 +936,7 @@ export class OpenVikingStore {
   }
 
   async close(): Promise<void> {
+    this.memoryEngines?.close();
     this.glossariesTable?.close();
     this.turnsTable?.close();
     this.documentsTable?.close();

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  ChevronRight,
   Eye,
   EyeOff,
   KeyRound,
@@ -12,6 +13,7 @@ import {
 } from "lucide-react";
 import type { AuthSessionResponse } from "@voice-rag/shared";
 import { BrandIcon } from "./BrandIcon.js";
+import { ExpandablePanel, InteractiveTilt } from "./MotionPrimitives.js";
 
 type AuthMode = "signin" | "signup" | "gmail";
 
@@ -61,8 +63,15 @@ export function AuthScreen({
   const [gmailAddress, setGmailAddress] = useState("");
   const [gmailName, setGmailName] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [showAuthHelp, setShowAuthHelp] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(initialError ?? null);
+  const [errorShakeKey, setErrorShakeKey] = useState(0);
+
+  const showFormError = (msg: string) => {
+    setError(msg);
+    setErrorShakeKey((k) => k + 1);
+  };
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -76,12 +85,12 @@ export function AuthScreen({
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.message ?? "Sign in failed.");
+        showFormError(data.message ?? "Sign in failed.");
         return;
       }
       onAuthenticated(data as AuthSessionResponse);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Network error during sign in.");
+      showFormError(err instanceof Error ? err.message : "Network error during sign in.");
     } finally {
       setSubmitting(false);
     }
@@ -91,11 +100,11 @@ export function AuthScreen({
     e.preventDefault();
     setError(null);
     if (password.length < 8) {
-      setError("Password must be at least 8 characters long.");
+      showFormError("Password must be at least 8 characters long.");
       return;
     }
     if (password !== confirmPassword) {
-      setError("Passwords do not match.");
+      showFormError("Passwords do not match.");
       return;
     }
     setSubmitting(true);
@@ -111,12 +120,12 @@ export function AuthScreen({
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.message ?? "Sign up failed.");
+        showFormError(data.message ?? "Sign up failed.");
         return;
       }
       onAuthenticated(data as AuthSessionResponse);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Network error during sign up.");
+      showFormError(err instanceof Error ? err.message : "Network error during sign up.");
     } finally {
       setSubmitting(false);
     }
@@ -146,12 +155,12 @@ export function AuthScreen({
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.message ?? "Gmail sign in failed.");
+        showFormError(data.message ?? "Gmail sign in failed.");
         return;
       }
       onAuthenticated(data as AuthSessionResponse);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Network error during Gmail sign in.");
+      showFormError(err instanceof Error ? err.message : "Network error during Gmail sign in.");
     } finally {
       setSubmitting(false);
     }
@@ -167,262 +176,286 @@ export function AuthScreen({
           title={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
           aria-label="Toggle color theme"
         >
-          {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+          <span key={theme} className="icon-swap">
+            {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+          </span>
         </button>
       </div>
 
-      <div className="m3-card auth-card">
-        <div className="auth-brand">
-          <BrandIcon size={44} />
-          <div>
-            <h1 className="page-title" style={{ fontSize: "1.28rem" }}>
-              Voice RAG AI
-            </h1>
-            <p className="page-subtitle">
-              Local-First Trilingual Voice Studio &amp; Self-Updating Memory
-            </p>
+      <InteractiveTilt>
+        <div className="m3-card auth-card">
+          <div className="auth-brand">
+            <BrandIcon size={44} />
+            <div>
+              <h1 className="page-title" style={{ fontSize: "1.3rem" }}>
+                Voice RAG Bot
+              </h1>
+              <p className="page-subtitle">
+                Local-First Trilingual Voice RAG Bot and Knowledge Memory
+              </p>
+            </div>
           </div>
-        </div>
 
-        <div className="m3-segmented" style={{ alignSelf: "center" }}>
-          <button
-            type="button"
-            className={`m3-seg-btn ${mode === "signin" ? "active" : ""}`}
-            onClick={() => {
-              setError(null);
-              setMode("signin");
-            }}
-          >
-            Sign In
-          </button>
-          <button
-            type="button"
-            className={`m3-seg-btn ${mode === "signup" ? "active" : ""}`}
-            onClick={() => {
-              setError(null);
-              setMode("signup");
-            }}
-          >
-            Sign Up with Email
-          </button>
-        </div>
-
-        {error && (
-          <div className="error-banner" style={{ padding: "8px 12px", fontSize: "0.82rem" }}>
-            <span>{error}</span>
-          </div>
-        )}
-
-        {mode === "signin" && (
-          <form onSubmit={handleSignIn} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div className="m3-field">
-              <label>
-                <Mail size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />
-                Email / Username
-              </label>
-              <input
-                type="email"
-                required
-                className="m3-input"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="superadmin@rag.lk"
-                autoComplete="email"
-              />
-            </div>
-
-            <div className="m3-field">
-              <label>
-                <KeyRound size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />
-                Password
-              </label>
-              <div style={{ display: "flex", gap: 6 }}>
-                <input
-                  type={showPassword ? "text" : "password"}
-                  required
-                  className="m3-input"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter your password"
-                  autoComplete="current-password"
-                />
-                <button
-                  type="button"
-                  className="m3-btn m3-icon-btn"
-                  onClick={() => setShowPassword((v) => !v)}
-                  aria-label={showPassword ? "Hide password" : "Show password"}
-                >
-                  {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
-                </button>
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              className="m3-btn filled"
-              style={{ minHeight: 42, width: "100%" }}
-              disabled={submitting}
-            >
-              <LogIn size={16} /> {submitting ? "Signing in…" : "Sign In"}
-            </button>
-
-            <div className="m3-tonal-card" style={{ padding: "10px 12px", gap: 6 }}>
-              <div className="card-header-row" style={{ gap: 8 }}>
-                <span style={{ fontSize: "0.76rem", color: "var(--md-on-surface-variant)" }}>
-                  <ShieldCheck size={13} style={{ verticalAlign: "middle", marginRight: 4 }} />
-                  Default Admin: <code className="mono">superadmin@rag.lk</code> /{" "}
-                  <code className="mono">12345678</code>
-                </span>
-                <button
-                  type="button"
-                  className="m3-btn"
-                  style={{ minHeight: 26, padding: "0 10px", fontSize: "0.74rem" }}
-                  onClick={() => {
-                    setEmail("superadmin@rag.lk");
-                    setPassword("12345678");
-                  }}
-                >
-                  Fill Preset
-                </button>
-              </div>
-            </div>
-          </form>
-        )}
-
-        {mode === "signup" && (
-          <form onSubmit={handleSignUp} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div className="m3-field">
-              <label>Full Name</label>
-              <input
-                type="text"
-                className="m3-input"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Your name (optional)"
-                autoComplete="name"
-              />
-            </div>
-
-            <div className="m3-field">
-              <label>Email Address</label>
-              <input
-                type="email"
-                required
-                className="m3-input"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                autoComplete="email"
-              />
-            </div>
-
-            <div className="two-col-fields">
-              <div className="m3-field">
-                <label>Password (8+ chars)</label>
-                <input
-                  type={showPassword ? "text" : "password"}
-                  required
-                  minLength={8}
-                  className="m3-input"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  autoComplete="new-password"
-                />
-              </div>
-              <div className="m3-field">
-                <label>Confirm Password</label>
-                <input
-                  type={showPassword ? "text" : "password"}
-                  required
-                  minLength={8}
-                  className="m3-input"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  autoComplete="new-password"
-                />
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              className="m3-btn filled"
-              style={{ minHeight: 42, width: "100%" }}
-              disabled={submitting}
-            >
-              <UserPlus size={16} /> {submitting ? "Creating Account…" : "Create Account"}
-            </button>
-          </form>
-        )}
-
-        {mode === "gmail" && (
-          <form onSubmit={handleGmailSubmit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div className="m3-badge primary" style={{ alignSelf: "flex-start" }}>
-              Local Gmail Auth · Set GOOGLE_CLIENT_ID in .env for OAuth verification
-            </div>
-
-            <div className="m3-field">
-              <label>Gmail Address</label>
-              <input
-                type="email"
-                required
-                className="m3-input"
-                value={gmailAddress}
-                onChange={(e) => setGmailAddress(e.target.value)}
-                placeholder="yourname@gmail.com"
-                autoComplete="email"
-              />
-            </div>
-
-            <div className="m3-field">
-              <label>Display Name (optional)</label>
-              <input
-                type="text"
-                className="m3-input"
-                value={gmailName}
-                onChange={(e) => setGmailName(e.target.value)}
-                placeholder="Your name"
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="m3-btn filled"
-              style={{ minHeight: 42, width: "100%" }}
-              disabled={submitting}
-            >
-              <GoogleGlyph /> {submitting ? "Connecting…" : "Continue with Gmail"}
-            </button>
-
+          <div className="m3-segmented" style={{ alignSelf: "center" }}>
             <button
               type="button"
-              className="m3-btn"
+              className={`m3-seg-btn ${mode === "signin" ? "active" : ""}`}
               onClick={() => {
                 setError(null);
                 setMode("signin");
               }}
             >
-              Back to Email Sign In
+              Sign In
             </button>
-          </form>
-        )}
-
-        {mode !== "gmail" && (
-          <>
-            <div className="divider-row">
-              <span>or</span>
-            </div>
             <button
               type="button"
-              className="m3-btn google-btn"
-              style={{ width: "100%", minHeight: 42 }}
-              onClick={handleContinueWithGmail}
+              className={`m3-seg-btn ${mode === "signup" ? "active" : ""}`}
+              onClick={() => {
+                setError(null);
+                setMode("signup");
+              }}
             >
-              <GoogleGlyph />
-              {googleOAuthEnabled ? "Sign in with Google (Gmail)" : "Sign in with Gmail"}
+              Sign Up with Email
             </button>
-          </>
-        )}
-      </div>
+          </div>
+
+          {error && (
+            <div
+              key={errorShakeKey}
+              className="error-banner"
+              style={{ padding: "8px 12px", fontSize: "0.84rem" }}
+            >
+              <span>{error}</span>
+            </div>
+          )}
+
+          {mode === "signin" && (
+            <form onSubmit={handleSignIn} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div className="m3-field">
+                <label>
+                  <Mail size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />
+                  Email Address
+                </label>
+                <input
+                  type="email"
+                  required
+                  className="m3-input"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="superadmin@rag.lk"
+                  autoComplete="email"
+                />
+              </div>
+
+              <div className="m3-field">
+                <label>
+                  <KeyRound size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />
+                  Password
+                </label>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    required
+                    className="m3-input"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter your password"
+                    autoComplete="current-password"
+                  />
+                  <button
+                    type="button"
+                    className="m3-btn m3-icon-btn"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                  >
+                    <span key={String(showPassword)} className="icon-swap">
+                      {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="m3-btn filled"
+                style={{ minHeight: 42, width: "100%" }}
+                disabled={submitting}
+              >
+                <LogIn size={16} /> {submitting ? "Signing in" : "Sign In Now"}
+              </button>
+
+              <div className="m3-section-block" style={{ padding: "10px 12px", gap: 6 }}>
+                <div className="card-header-row" style={{ gap: 8 }}>
+                  <span style={{ fontSize: "0.8rem", color: "var(--md-on-surface-variant)" }}>
+                    <ShieldCheck size={13} style={{ verticalAlign: "middle", marginRight: 4 }} />
+                    Preset Admin <code className="mono">superadmin@rag.lk</code>
+                  </span>
+                  <button
+                    type="button"
+                    className="m3-btn"
+                    style={{ minHeight: 28, padding: "0 10px", fontSize: "0.78rem" }}
+                    onClick={() => {
+                      setEmail("superadmin@rag.lk");
+                      setPassword("12345678");
+                    }}
+                  >
+                    Fill Preset
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="learn-more-link"
+                  onClick={() => setShowAuthHelp((v) => !v)}
+                >
+                  <span>Local security details</span>
+                  <ChevronRight size={14} />
+                </button>
+                <ExpandablePanel open={showAuthHelp}>
+                  <div style={{ fontSize: "0.78rem", color: "var(--md-on-surface-variant)", paddingTop: 4 }}>
+                    Default preset password is <code className="mono">12345678</code>. Update your
+                    email and password inside Account settings after signing in.
+                  </div>
+                </ExpandablePanel>
+              </div>
+            </form>
+          )}
+
+          {mode === "signup" && (
+            <form onSubmit={handleSignUp} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div className="m3-field">
+                <label>Full Name</label>
+                <input
+                  type="text"
+                  className="m3-input"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder="Your display name"
+                  autoComplete="name"
+                />
+              </div>
+
+              <div className="m3-field">
+                <label>Email Address</label>
+                <input
+                  type="email"
+                  required
+                  className="m3-input"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  autoComplete="email"
+                />
+              </div>
+
+              <div className="two-col-fields">
+                <div className="m3-field">
+                  <label>Password (8+ chars)</label>
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    required
+                    minLength={8}
+                    className="m3-input"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete="new-password"
+                  />
+                </div>
+                <div className="m3-field">
+                  <label>Confirm Password</label>
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    required
+                    minLength={8}
+                    className="m3-input"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    autoComplete="new-password"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="m3-btn filled"
+                style={{ minHeight: 42, width: "100%" }}
+                disabled={submitting}
+              >
+                <UserPlus size={16} /> {submitting ? "Creating Account" : "Create Account"}
+              </button>
+            </form>
+          )}
+
+          {mode === "gmail" && (
+            <form onSubmit={handleGmailSubmit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ fontSize: "0.82rem", color: "var(--md-on-surface-variant)" }}>
+                Local Gmail sign-in mode is active. Set <code className="mono">GOOGLE_CLIENT_ID</code> in{" "}
+                <code className="mono">.env</code> to verify via Google OAuth redirect.
+              </div>
+
+              <div className="m3-field">
+                <label>Gmail Address</label>
+                <input
+                  type="email"
+                  required
+                  className="m3-input"
+                  value={gmailAddress}
+                  onChange={(e) => setGmailAddress(e.target.value)}
+                  placeholder="yourname@gmail.com"
+                  autoComplete="email"
+                />
+              </div>
+
+              <div className="m3-field">
+                <label>Display Name (optional)</label>
+                <input
+                  type="text"
+                  className="m3-input"
+                  value={gmailName}
+                  onChange={(e) => setGmailName(e.target.value)}
+                  placeholder="Your name"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="m3-btn filled"
+                style={{ minHeight: 42, width: "100%" }}
+                disabled={submitting}
+              >
+                <GoogleGlyph /> {submitting ? "Connecting" : "Continue with Gmail"}
+              </button>
+
+              <button
+                type="button"
+                className="m3-btn"
+                onClick={() => {
+                  setError(null);
+                  setMode("signin");
+                }}
+              >
+                Back to Sign In
+              </button>
+            </form>
+          )}
+
+          {mode !== "gmail" && (
+            <>
+              <div className="divider-row">
+                <span>or</span>
+              </div>
+              <button
+                type="button"
+                className="m3-btn google-btn"
+                style={{ width: "100%", minHeight: 42 }}
+                onClick={handleContinueWithGmail}
+              >
+                <GoogleGlyph />
+                {googleOAuthEnabled ? "Sign in with Google" : "Sign in with Gmail"}
+              </button>
+            </>
+          )}
+        </div>
+      </InteractiveTilt>
     </div>
   );
 }
