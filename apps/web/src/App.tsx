@@ -56,10 +56,60 @@ import {
 import { StudioView } from "./components/StudioView.js";
 import { VoiceWebSocketClient, type SessionSettings } from "./lib/audio-client.js";
 import { getCopy } from "./lib/i18n.js";
-import type { AppTab, ConversationTurn, InfoTopicId } from "./lib/ui-types.js";
+import {
+  DEFAULT_HOME_SECTION_ORDER,
+  DEFAULT_MODELS_SECTION_ORDER,
+  normalizeSectionOrder,
+  type HomeSectionId,
+  type ModelsSectionId,
+} from "./lib/layout-order.js";
+import {
+  formatByteSize,
+  type AppTab,
+  type ConversationTurn,
+  type InfoTopicId,
+  type UploadProgressState,
+} from "./lib/ui-types.js";
 
 const AUTH_TOKEN_KEY = "voicerag.authToken.v1";
 const UI_LANG_KEY = "voicerag.uiLang.v1";
+const HOME_ORDER_STORAGE_KEY = "voicerag.homeSectionOrder.v1";
+const HOME_STACK_STORAGE_KEY = "voicerag.homeStackLayout.v1";
+const DIAG_MINIMIZED_STORAGE_KEY = "voicerag.diagnosticsMinimized.v1";
+const MODELS_ORDER_STORAGE_KEY = "voicerag.modelsSectionOrder.v1";
+
+function readStoredHomeOrder(): HomeSectionId[] {
+  try {
+    const raw = localStorage.getItem(HOME_ORDER_STORAGE_KEY);
+    return raw
+      ? normalizeSectionOrder(JSON.parse(raw), DEFAULT_HOME_SECTION_ORDER)
+      : [...DEFAULT_HOME_SECTION_ORDER];
+  } catch {
+    return [...DEFAULT_HOME_SECTION_ORDER];
+  }
+}
+
+function readStoredModelsOrder(): ModelsSectionId[] {
+  try {
+    const raw = localStorage.getItem(MODELS_ORDER_STORAGE_KEY);
+    return raw
+      ? normalizeSectionOrder(JSON.parse(raw), DEFAULT_MODELS_SECTION_ORDER)
+      : [...DEFAULT_MODELS_SECTION_ORDER];
+  } catch {
+    return [...DEFAULT_MODELS_SECTION_ORDER];
+  }
+}
+
+function readStoredBool(key: string, fallback: boolean): boolean {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === "true") return true;
+    if (raw === "false") return false;
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
 
 function createUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -185,6 +235,55 @@ export function App() {
   });
   const [focusedInfoTopic, setFocusedInfoTopic] = useState<InfoTopicId | null>(null);
   const [activeTab, setActiveTab] = useState<AppTab>("studio");
+  const [homeSectionOrder, setHomeSectionOrder] = useState<HomeSectionId[]>(readStoredHomeOrder);
+  const [homeStackLayout, setHomeStackLayout] = useState<boolean>(() =>
+    readStoredBool(HOME_STACK_STORAGE_KEY, false)
+  );
+  const [diagnosticsMinimized, setDiagnosticsMinimized] = useState<boolean>(() =>
+    readStoredBool(DIAG_MINIMIZED_STORAGE_KEY, false)
+  );
+  const [modelsSectionOrder, setModelsSectionOrder] = useState<ModelsSectionId[]>(
+    readStoredModelsOrder
+  );
+
+  const updateHomeSectionOrder = useCallback((next: HomeSectionId[]) => {
+    const normalized = normalizeSectionOrder(next, DEFAULT_HOME_SECTION_ORDER);
+    setHomeSectionOrder(normalized);
+    try {
+      localStorage.setItem(HOME_ORDER_STORAGE_KEY, JSON.stringify(normalized));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const updateHomeStackLayout = useCallback((stacked: boolean) => {
+    setHomeStackLayout(stacked);
+    try {
+      localStorage.setItem(HOME_STACK_STORAGE_KEY, String(stacked));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const updateDiagnosticsMinimized = useCallback((minimized: boolean) => {
+    setDiagnosticsMinimized(minimized);
+    try {
+      localStorage.setItem(DIAG_MINIMIZED_STORAGE_KEY, String(minimized));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const updateModelsSectionOrder = useCallback((next: ModelsSectionId[]) => {
+    const normalized = normalizeSectionOrder(next, DEFAULT_MODELS_SECTION_ORDER);
+    setModelsSectionOrder(normalized);
+    try {
+      localStorage.setItem(MODELS_ORDER_STORAGE_KEY, JSON.stringify(normalized));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   const [connected, setConnected] = useState(false);
 
   useEffect(() => {
@@ -298,6 +397,8 @@ export function App() {
   const [memories, setMemories] = useState<MemoryRecord[]>([]);
   const [glossaries, setGlossaries] = useState<GlossaryRecord[]>([]);
   const [ingesting, setIngesting] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null);
+  const uploadClearTimerRef = useRef<number | null>(null);
 
   const clientRef = useRef<VoiceWebSocketClient | null>(null);
 
@@ -665,6 +766,22 @@ export function App() {
               setAutoLearnEnabled(p.autoLearnEnabled);
             }
             if (p.memoryEngine) setMemoryEngine(p.memoryEngine);
+            if (Array.isArray(p.homeSectionOrder) && p.homeSectionOrder.length > 0) {
+              updateHomeSectionOrder(
+                normalizeSectionOrder(p.homeSectionOrder, DEFAULT_HOME_SECTION_ORDER)
+              );
+            }
+            if (typeof p.homeStackLayout === "boolean") {
+              updateHomeStackLayout(p.homeStackLayout);
+            }
+            if (typeof p.diagnosticsMinimized === "boolean") {
+              updateDiagnosticsMinimized(p.diagnosticsMinimized);
+            }
+            if (Array.isArray(p.modelsSectionOrder) && p.modelsSectionOrder.length > 0) {
+              updateModelsSectionOrder(
+                normalizeSectionOrder(p.modelsSectionOrder, DEFAULT_MODELS_SECTION_ORDER)
+              );
+            }
           }
         }
       } catch {
@@ -720,6 +837,10 @@ export function App() {
           halfDuplexGuard,
           autoLearnEnabled,
           memoryEngine,
+          homeSectionOrder,
+          homeStackLayout,
+          diagnosticsMinimized,
+          modelsSectionOrder,
         } satisfies UserPreferences),
       });
     }, 350);
@@ -742,6 +863,10 @@ export function App() {
     halfDuplexGuard,
     autoLearnEnabled,
     memoryEngine,
+    homeSectionOrder,
+    homeStackLayout,
+    diagnosticsMinimized,
+    modelsSectionOrder,
   ]);
 
   const refreshHealth = useCallback(async () => {
@@ -1377,30 +1502,157 @@ export function App() {
     }
   };
 
+  const uploadKnowledgeWithProgress = useCallback(
+    (
+      payloadJson: string,
+      fileName: string,
+      fileSize: number,
+      fileIndex: number,
+      totalFiles: number
+    ): Promise<{ status: number; responseText: string }> =>
+      new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/api/knowledge/ingest", true);
+        xhr.timeout = 600_000;
+        xhr.setRequestHeader("Content-Type", "application/json");
+        if (authToken) {
+          xhr.setRequestHeader("Authorization", `Bearer ${authToken}`);
+        }
+
+        xhr.upload.onprogress = (event) => {
+          const ratio =
+            event.lengthComputable && event.total > 0
+              ? Math.min(1, event.loaded / event.total)
+              : 0;
+          const loadedBytes = Math.round(fileSize * ratio);
+          const percent = Math.round(ratio * 100);
+          setUploadProgress({
+            active: true,
+            fileName,
+            fileIndex,
+            totalFiles,
+            loadedBytes,
+            totalBytes: fileSize,
+            percent,
+            phase: ratio >= 1 ? "indexing" : "uploading",
+          });
+        };
+
+        xhr.upload.onload = () => {
+          setUploadProgress({
+            active: true,
+            fileName,
+            fileIndex,
+            totalFiles,
+            loadedBytes: fileSize,
+            totalBytes: fileSize,
+            percent: 100,
+            phase: "indexing",
+          });
+        };
+
+        xhr.onload = () => {
+          if (xhr.status === 401) {
+            clearAuthState();
+          }
+          resolve({ status: xhr.status, responseText: xhr.responseText ?? "" });
+        };
+
+        xhr.onerror = () => {
+          reject(new Error(`Network error uploading ${fileName}.`));
+        };
+
+        xhr.ontimeout = () => {
+          reject(new Error(`Upload/indexing timed out for ${fileName}.`));
+        };
+
+        xhr.send(payloadJson);
+      }),
+    [authToken, clearAuthState]
+  );
+
   const handleFilesSelected = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
+    if (uploadClearTimerRef.current !== null) {
+      window.clearTimeout(uploadClearTimerRef.current);
+      uploadClearTimerRef.current = null;
+    }
+    const fileList = Array.from(files);
+    let totalBytesSum = 0;
     setIngesting(true);
     setBannerError(null);
     try {
-      for (const file of Array.from(files)) {
-        const bufferBase64 = await fileToBase64(file);
-        const res = await authFetch("/api/knowledge/ingest", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            sourceName: file.name,
-            bufferBase64,
-          }),
+      for (let i = 0; i < fileList.length; i++) {
+        const file = fileList[i]!;
+        totalBytesSum += file.size;
+        setUploadProgress({
+          active: true,
+          fileName: file.name,
+          fileIndex: i + 1,
+          totalFiles: fileList.length,
+          loadedBytes: 0,
+          totalBytes: file.size,
+          percent: 0,
+          phase: "uploading",
         });
-        if (!res.ok) {
-          const errJson = await res.json().catch(() => ({ message: "" }));
-          throw new Error(errJson.message || `Failed ingesting ${file.name} (${res.status})`);
+
+        const bufferBase64 = await fileToBase64(file);
+        const payloadJson = JSON.stringify({
+          sourceName: file.name,
+          bufferBase64,
+        });
+        const res = await uploadKnowledgeWithProgress(
+          payloadJson,
+          file.name,
+          file.size,
+          i + 1,
+          fileList.length
+        );
+        if (res.status < 200 || res.status >= 300) {
+          let errMsg = `Failed ingesting ${file.name} (${res.status})`;
+          try {
+            const parsed = JSON.parse(res.responseText) as { message?: string };
+            if (parsed.message) errMsg = parsed.message;
+          } catch {
+            // ignore non-JSON error text
+          }
+          throw new Error(errMsg);
         }
       }
       await loadKnowledgeAndMemories();
-      showToast(`Indexed ${files.length} file(s) into ${MEMORY_ENGINE_CATALOG[memoryEngine].label}.`, true);
+      const lastFile = fileList[fileList.length - 1]!;
+      setUploadProgress({
+        active: true,
+        fileName: lastFile.name,
+        fileIndex: fileList.length,
+        totalFiles: fileList.length,
+        loadedBytes: totalBytesSum,
+        totalBytes: totalBytesSum,
+        percent: 100,
+        phase: "done",
+      });
+      showToast(
+        `Indexed ${fileList.length} file(s) (${formatByteSize(totalBytesSum)}) into ${MEMORY_ENGINE_CATALOG[memoryEngine].label}.`,
+        true
+      );
+      uploadClearTimerRef.current = window.setTimeout(() => {
+        setUploadProgress(null);
+        uploadClearTimerRef.current = null;
+      }, 5000);
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      setBannerError(message);
+      setUploadProgress((prev) => ({
+        active: true,
+        fileName: prev?.fileName ?? fileList[0]?.name ?? "",
+        fileIndex: prev?.fileIndex ?? 1,
+        totalFiles: fileList.length,
+        loadedBytes: prev?.loadedBytes ?? 0,
+        totalBytes: prev?.totalBytes ?? fileList[0]?.size ?? 0,
+        percent: prev?.percent ?? 0,
+        phase: "error",
+        message,
+      }));
     } finally {
       setIngesting(false);
     }
@@ -1844,6 +2096,12 @@ export function App() {
             onExportTranscript={handleExportTranscript}
             health={health}
             lastMetrics={lastMetrics}
+            sectionOrder={homeSectionOrder}
+            onChangeSectionOrder={updateHomeSectionOrder}
+            stackLayout={homeStackLayout}
+            onChangeStackLayout={updateHomeStackLayout}
+            diagnosticsMinimized={diagnosticsMinimized}
+            onChangeDiagnosticsMinimized={updateDiagnosticsMinimized}
           />
         )}
 
@@ -1926,6 +2184,8 @@ export function App() {
             onToggleTts={() => setTtsEnabled((v) => !v)}
             onToggleHalfDuplex={() => setHalfDuplexGuard((v) => !v)}
             health={health}
+            sectionOrder={modelsSectionOrder}
+            onChangeSectionOrder={updateModelsSectionOrder}
             onReturnToStudio={() => setActiveTab("studio")}
           />
         )}
@@ -1948,6 +2208,7 @@ export function App() {
             glossaries={glossaries}
             turnCount={turns.length}
             ingesting={ingesting}
+            uploadProgress={uploadProgress}
             onRefresh={async () => {
               await Promise.all([loadKnowledgeAndMemories(), loadMemoryEngineStatus()]);
             }}

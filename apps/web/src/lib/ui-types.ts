@@ -30,6 +30,26 @@ export type InfoTopicId =
   | "pipecat_jambonz"
   | "security";
 
+export interface UploadProgressState {
+  active: boolean;
+  fileName: string;
+  fileIndex: number;
+  totalFiles: number;
+  loadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  phase: "uploading" | "indexing" | "done" | "error";
+  message?: string;
+}
+
+export function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  return `${(kb / 1024).toFixed(2)} MB`;
+}
+
 export interface ConversationTurn {
   turnId: string;
   srcLang: LangCode;

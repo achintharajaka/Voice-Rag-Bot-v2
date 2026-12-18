@@ -1,4 +1,6 @@
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildRefinementUserPrompt,
@@ -7,7 +9,7 @@ import {
 import { streamClausesFromTokens } from "../streaming/clause-chunker.js";
 import { VoiceActivityDetector } from "../vad/silero-vad.js";
 import { VoiceSessionOrchestrator } from "../session/voice-session-orchestrator.js";
-import type { OrchestratorConfig } from "../config.js";
+import { loadOrchestratorConfig, type OrchestratorConfig } from "../config.js";
 
 async function* chunksFromArray(items: string[]): AsyncGenerator<string> {
   for (const item of items) {
@@ -1012,6 +1014,107 @@ describe("Voice Orchestrator pipeline units", () => {
       expect(okHealth.mode).toBe("gemini");
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("retries without thinkingConfig on generic HTTP 400 INVALID_ARGUMENT and caches that capability", async () => {
+    const seenBodies: Record<string, unknown>[] = [];
+    const originalFetch = globalThis.fetch;
+
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+      seenBodies.push(body);
+      const genCfg = body.generationConfig as { thinkingConfig?: unknown } | undefined;
+      if (genCfg?.thinkingConfig) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 400,
+              message: "Request contains an invalid argument.",
+              status: "INVALID_ARGUMENT",
+            },
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      const sse = `data: ${JSON.stringify({
+        candidates: [{ content: { parts: [{ text: "Yes, I hear you clearly!" }] } }],
+      })}\n\n`;
+      return new Response(sse, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const llm = new LlmRefinementEngine({
+        provider: "gemini",
+        model: "gemini-3.5-flash-lite",
+        ollamaHost: "http://127.0.0.1:11434",
+        llamaCppUrl: "http://127.0.0.1:8083",
+        providerApiKeys: { gemini: "AQ.Ab8ValidKey123" },
+      });
+
+      const runTurn = async (text: string) => {
+        const controller = new AbortController();
+        const chunks: string[] = [];
+        for await (const ch of llm.streamConversationalReply(
+          {
+            srcLang: "eng_Latn",
+            tgtLang: "eng_Latn",
+            domain: "general",
+            dialect: "standard",
+            userText: text,
+            context: {
+              glossary_matches: [],
+              knowledge_matches: [],
+              memory_matches: [],
+              recent_turns: [],
+              semantic_turns: [],
+              retrieval_ms: 1,
+              uris_queried: [],
+            },
+            signal: controller.signal,
+          },
+          false
+        )) {
+          chunks.push(ch);
+        }
+        return chunks.join("");
+      };
+
+      const reply1 = await runTurn("Hi, can you hear me?");
+      expect(reply1).toBe("Yes, I hear you clearly!");
+      expect(seenBodies.length).toBe(2);
+
+      // Second turn skips thinkingConfig directly without a 400 retry
+      const reply2 = await runTurn("How are you?");
+      expect(reply2).toBe("Yes, I hear you clearly!");
+      expect(seenBodies.length).toBe(3);
+      expect(
+        (seenBodies[2]?.generationConfig as { thinkingConfig?: unknown })?.thinkingConfig
+      ).toBeUndefined();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("resolves monorepo silero_vad.onnx even when process.cwd() is apps/orchestrator", () => {
+    const originalCwd = process.cwd();
+    const originalVadEnv = process.env.VAD_MODEL_PATH;
+    try {
+      delete process.env.VAD_MODEL_PATH;
+      process.chdir(path.resolve(import.meta.dirname, "../.."));
+      const cfg = loadOrchestratorConfig();
+      expect(cfg.vadModelPath).toMatch(/models[\\/]+vad[\\/]+silero_vad\.onnx$/);
+      expect(fs.existsSync(cfg.vadModelPath)).toBe(true);
+    } finally {
+      process.chdir(originalCwd);
+      if (originalVadEnv === undefined) {
+        delete process.env.VAD_MODEL_PATH;
+      } else {
+        process.env.VAD_MODEL_PATH = originalVadEnv;
+      }
     }
   });
 });

@@ -3,6 +3,14 @@ import type { SubsystemHealth } from "@voice-rag/shared";
 import { computeServiceDiagnostics } from "../lib/diagnostics.js";
 import { GUIDE_TOPICS } from "../lib/guide-content.js";
 import { I18N } from "../lib/i18n.js";
+import {
+  DEFAULT_HOME_SECTION_ORDER,
+  DEFAULT_MODELS_SECTION_ORDER,
+  moveSectionByDelta,
+  normalizeSectionOrder,
+  reorderSectionByDrop,
+} from "../lib/layout-order.js";
+import { formatByteSize } from "../lib/ui-types.js";
 
 function makeHealthySystem(): SubsystemHealth {
   return {
@@ -133,5 +141,26 @@ describe("Web i18n, Guide Encyclopedia & Service Diagnostics", () => {
     );
     expect(asteriskPartial.items.find((i) => i.id === "telephony")?.status).toBe("warn");
     expect(asteriskPartial.items.find((i) => i.id === "telephony")?.setupTopic).toBe("asterisk");
+  });
+
+  it("reorders Home and Models sections cleanly and normalizes persisted order", () => {
+    const movedUp = moveSectionByDelta(DEFAULT_HOME_SECTION_ORDER, "transcript", -1);
+    expect(movedUp).toEqual(["diagnostics", "controls", "transcript", "visualizer"]);
+
+    const dragged = reorderSectionByDrop(DEFAULT_HOME_SECTION_ORDER, "diagnostics", "transcript");
+    expect(dragged).toEqual(["controls", "visualizer", "transcript", "diagnostics"]);
+
+    const sanitized = normalizeSectionOrder(
+      ["voices", "unknown_card", "voices", "transport"],
+      DEFAULT_MODELS_SECTION_ORDER
+    );
+    expect(sanitized).toEqual(["voices", "transport", "ai", "memory"]);
+  });
+
+  it("formats upload sizes cleanly across B, KB, and MB thresholds", () => {
+    expect(formatByteSize(0)).toBe("0 KB");
+    expect(formatByteSize(512)).toBe("512 B");
+    expect(formatByteSize(2048)).toBe("2.0 KB");
+    expect(formatByteSize(5 * 1024 * 1024)).toBe("5.00 MB");
   });
 });

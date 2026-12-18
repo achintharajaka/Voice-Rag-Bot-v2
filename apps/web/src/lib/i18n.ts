@@ -92,6 +92,19 @@ export interface UiCopy {
     fixInMemoryBtn: string;
     showAllBtn: string;
     hideHealthyBtn: string;
+    minimizeBtn: string;
+    expandBtn: string;
+    layoutResetBtn: string;
+    layoutMoveUp: string;
+    layoutMoveDown: string;
+    layoutDragTitle: string;
+    layoutSplitBtn: string;
+    layoutStackBtn: string;
+    sectionLabels: {
+      controls: string;
+      visualizer: string;
+      transcript: string;
+    };
     serviceLabels: {
       llm: string;
       whisper: string;
@@ -265,6 +278,9 @@ export interface UiCopy {
     nonAdminNotice: string;
     uploadPrompt: string;
     uploadIndexing: string;
+    uploadSending: string;
+    uploadSuccess: string;
+    uploadFailed: string;
     uploadLimitHint: string;
     dragHint: string;
     noMemoriesMatch: string;
@@ -396,6 +412,19 @@ export const I18N: Record<UiLanguage, UiCopy> = {
       fixInMemoryBtn: "Open Memory",
       showAllBtn: "Show All Services",
       hideHealthyBtn: "Show Only Issues",
+      minimizeBtn: "Minimize",
+      expandBtn: "Expand",
+      layoutResetBtn: "Reset Layout",
+      layoutMoveUp: "Move section up",
+      layoutMoveDown: "Move section down",
+      layoutDragTitle: "Drag section to reorder",
+      layoutSplitBtn: "2-Column",
+      layoutStackBtn: "Stacked",
+      sectionLabels: {
+        controls: "Language & Mode Controls",
+        visualizer: "Live Microphone & Visualizer",
+        transcript: "Session Transcript & Composer",
+      },
       serviceLabels: {
         llm: "AI Conversation Brain",
         whisper: "Voice Recognition (Whisper STT)",
@@ -560,7 +589,7 @@ export const I18N: Record<UiLanguage, UiCopy> = {
       title: "Knowledge Base & Memory Manager",
       subtitle: "Documents, SQL schemas, custom glossaries, and personal conversation memories.",
       docsLabel: "Indexed Documents",
-      docsUnit: "chunks",
+      docsUnit: "docs",
       glossariesLabel: "Terminology Glossaries",
       glossariesUnit: "terms",
       schemasLabel: "SQL & Schema Sources",
@@ -580,7 +609,10 @@ export const I18N: Record<UiLanguage, UiCopy> = {
         "Shared document uploads and glossary edits require Superadmin access. You can manage your own saved memories below.",
       uploadPrompt:
         "Upload PDF, Excel (.xlsx), CSV, Word (.docx), SQL Schema, JSON, or SQLite DB",
-      uploadIndexing: "Parsing and indexing into Vector Memory...",
+      uploadIndexing: "Extracting text & indexing vector chunks...",
+      uploadSending: "Uploading file to server",
+      uploadSuccess: "Uploaded & indexed cleanly!",
+      uploadFailed: "Upload failed",
       uploadLimitHint: "Validated by file header signature (max 15 MB) before vector indexing.",
       dragHint: "Drag saved memory items by the handle to prioritize recall order.",
       noMemoriesMatch: "No saved user memories match this view yet.",
@@ -715,6 +747,19 @@ export const I18N: Record<UiLanguage, UiCopy> = {
       fixInMemoryBtn: "Memory වෙත යන්න",
       showAllBtn: "සියලු සේවා පෙන්වන්න",
       hideHealthyBtn: "ගැටලු පමණක් පෙන්වන්න",
+      minimizeBtn: "හකුලන්න",
+      expandBtn: "දිගහරින්න",
+      layoutResetBtn: "පෙරනිමි පිළිවෙල",
+      layoutMoveUp: "ඉහළට ගෙන යන්න",
+      layoutMoveDown: "පහළට ගෙන යන්න",
+      layoutDragTitle: "පිළිවෙල වෙනස් කිරීමට අදින්න",
+      layoutSplitBtn: "තීරු 2",
+      layoutStackBtn: "තනි තීරුව",
+      sectionLabels: {
+        controls: "භාෂා සහ මාදිලි පාලක",
+        visualizer: "මයික්‍රොෆෝනය සහ හඬ තරංග",
+        transcript: "සංවාද පිටපත සහ ටයිප් කොටුව",
+      },
       serviceLabels: {
         llm: "AI බුද්ධි මොළය (LLM)",
         whisper: "හඬ හඳුනාගැනීම (Whisper STT)",
@@ -878,7 +923,7 @@ export const I18N: Record<UiLanguage, UiCopy> = {
       title: "දැනුම් ගබඩාව සහ මතක කළමනාකරු",
       subtitle: "ලේඛන, SQL වගු, වචන මාලා සහ පුද්ගලික සංවාද මතකයන්.",
       docsLabel: "ලියාපදිංචි ලේඛන",
-      docsUnit: "කොටස්",
+      docsUnit: "ලේඛන",
       glossariesLabel: "විශේෂ වචන මාලා",
       glossariesUnit: "වචන",
       schemasLabel: "SQL සහ දත්ත වගු",
@@ -898,7 +943,10 @@ export const I18N: Record<UiLanguage, UiCopy> = {
         "පොදු ගොනු උඩුගත කිරීමට ප්‍රධාන පරිපාලක බලය අවශ්‍යයි. ඔබේ පුද්ගලික මතකයන් පහතින් කළමනාකරණය කළ හැක.",
       uploadPrompt:
         "PDF, Excel (.xlsx), CSV, Word (.docx), SQL Schema, JSON හෝ SQLite DB ගොනු තෝරන්න",
-      uploadIndexing: "ගොනු විශ්ලේෂණය කර මතකයට එක් කරමින්...",
+      uploadIndexing: "පෙළ කියවා මතක දත්ත ගබඩාවට එක් කරමින්...",
+      uploadSending: "ගොනුව උඩුගත වෙමින් පවතී",
+      uploadSuccess: "සාර්ථකව උඩුගත කර මතකයට එක් විය!",
+      uploadFailed: "උඩුගත කිරීම අසාර්ථකයි",
       uploadLimitHint: "උපරිම 15 MB දක්වා ගොනු ආරක්ෂිතව පරීක්ෂා කර එක් කෙරේ.",
       dragHint: "ප්‍රමුඛතාව වෙනස් කිරීමට මතක අයිතම ඉහළ-පහළ අදින්න.",
       noMemoriesMatch: "මෙම සෙවුමට ගැලපෙන මතකයන් තවම නැත.",
@@ -1035,6 +1083,19 @@ export const I18N: Record<UiLanguage, UiCopy> = {
       fixInMemoryBtn: "Memory செல்லுங்கள்",
       showAllBtn: "அனைத்தையும் காட்டு",
       hideHealthyBtn: "சிக்கல்களை மட்டும் காட்டு",
+      minimizeBtn: "சுருக்கு",
+      expandBtn: "விரி",
+      layoutResetBtn: "இயல்புநிலை வரிசை",
+      layoutMoveUp: "மேலே நகர்த்து",
+      layoutMoveDown: "கீழේ நகர்த்து",
+      layoutDragTitle: "வரிசையை மாற்ற இழுக்கவும்",
+      layoutSplitBtn: "2-நெடுவரிசை",
+      layoutStackBtn: "அடுக்கு",
+      sectionLabels: {
+        controls: "மொழி & முறை கட்டுப்பாடுகள்",
+        visualizer: "மைக்ரோஃபோன் & ஒலி அலை",
+        transcript: "உரையாடல் & உரை பெட்டி",
+      },
       serviceLabels: {
         llm: "AI அறிவு மூளை (LLM)",
         whisper: "பேச்சு அறிதல் (Whisper STT)",
@@ -1197,7 +1258,7 @@ export const I18N: Record<UiLanguage, UiCopy> = {
       title: "அறிவுத் தளம் & நினைவக மேலாளர்",
       subtitle: "ஆவணங்கள், SQL திட்டங்கள், சொற்களஞ்சியம் மற்றும் தனிப்பட்ட நினைவுகள்.",
       docsLabel: "பதிவு செய்யப்பட்ட ஆவணங்கள்",
-      docsUnit: "பகுதிகள்",
+      docsUnit: "ஆவணங்கள்",
       glossariesLabel: "சொற்களஞ்சியம்",
       glossariesUnit: "சொற்கள்",
       schemasLabel: "SQL & திட்ட மூலங்கள்",
@@ -1217,7 +1278,10 @@ export const I18N: Record<UiLanguage, UiCopy> = {
         "பொது ஆவணங்களைப் பதிவேற்ற நிர்வாகி அனுமதி தேவை. உங்கள் தனிப்பட்ட நினைவுகளைக் கீழே நிர்வகிக்கலாம்.",
       uploadPrompt:
         "PDF, Excel (.xlsx), CSV, Word (.docx), SQL Schema, JSON அல்லது SQLite DB கோப்பைத் தேர்ந்தெடுக்கவும்",
-      uploadIndexing: "ஆவணத்தை செயலாக்கி நினைவகத்தில் சேர்க்கிறது...",
+      uploadIndexing: "உரையைப் பிரித்து நினைவகத்தில் சேர்க்கிறது...",
+      uploadSending: "கோப்பு பதிவேற்றப்படுகிறது",
+      uploadSuccess: "வெற்றிகரமாகப் பதிவேற்றப்பட்டுச் சேர்க்கப்பட்டது!",
+      uploadFailed: "பதிவேற்றம் தோல்வி",
       uploadLimitHint: "அதிகபட்சம் 15 MB வரை கோப்புகள் சரிபார்க்கப்பட்டு சேர்க்கப்படும்.",
       dragHint: "முன்னுரிமையை மாற்ற நினைவக உருப்படிகளை இழுத்து வரிசைப்படுத்தவும்.",
       noMemoriesMatch: "பொருந்தும் தனிப்பட்ட நினைவுகள் இன்னும் இல்லை.",

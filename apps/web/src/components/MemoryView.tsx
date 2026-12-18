@@ -22,6 +22,7 @@ import {
   type UiLanguage,
   type UserRole,
 } from "@voice-rag/shared";
+import { formatByteSize, type UploadProgressState } from "../lib/ui-types.js";
 import { getCopy } from "../lib/i18n.js";
 import {
   ClearableInput,
@@ -45,6 +46,7 @@ interface MemoryViewProps {
   glossaries: GlossaryRecord[];
   turnCount: number;
   ingesting: boolean;
+  uploadProgress?: UploadProgressState | null;
   onRefresh: () => Promise<void>;
   onFilesSelected: (files: FileList | null) => Promise<void>;
   onIngestPastedText: (title: string, content: string) => Promise<boolean>;
@@ -87,6 +89,7 @@ export function MemoryView({
   glossaries,
   turnCount,
   ingesting,
+  uploadProgress = null,
   onRefresh,
   onFilesSelected,
   onIngestPastedText,
@@ -487,6 +490,85 @@ export function MemoryView({
         )}
 
         {/* Animation 05: 350ms Fast-First-Then-Slow Expandable Drawers */}
+        {uploadProgress && (
+          <div
+            className={`upload-progress-card ${
+              uploadProgress.phase === "error"
+                ? "error"
+                : uploadProgress.phase === "done"
+                  ? "done"
+                  : ""
+            }`}
+            role="status"
+          >
+            <div className="card-header-row" style={{ gap: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <Upload size={15} color="var(--md-primary)" />
+                <strong style={{ fontSize: "0.88rem" }}>{uploadProgress.fileName}</strong>
+                {uploadProgress.totalFiles > 1 && (
+                  <span className="m3-badge">
+                    {uploadProgress.fileIndex}/{uploadProgress.totalFiles}
+                  </span>
+                )}
+                <span className="m3-badge primary mono">
+                  {formatByteSize(uploadProgress.totalBytes)}
+                </span>
+              </div>
+              <span
+                className={`m3-badge mono ${
+                  uploadProgress.phase === "done"
+                    ? "ok"
+                    : uploadProgress.phase === "error"
+                      ? "err"
+                      : "primary"
+                }`}
+              >
+                {uploadProgress.phase === "uploading"
+                  ? `${uploadProgress.percent}%`
+                  : uploadProgress.phase === "indexing"
+                    ? copy.memory.uploadIndexing
+                    : uploadProgress.phase === "done"
+                      ? copy.memory.uploadSuccess
+                      : copy.memory.uploadFailed}
+              </span>
+            </div>
+
+            {uploadProgress.active && (
+              <>
+                <div className="upload-progress-track">
+                  <div
+                    className={`upload-progress-fill ${
+                      uploadProgress.phase === "indexing" ? "indeterminate" : ""
+                    }`}
+                    style={{ width: `${Math.min(100, Math.max(4, uploadProgress.percent))}%` }}
+                  />
+                </div>
+                <div className="section-caption mono" style={{ fontSize: "0.78rem" }}>
+                  {uploadProgress.phase === "uploading"
+                    ? `${copy.memory.uploadSending}: ${formatByteSize(
+                        uploadProgress.loadedBytes
+                      )} / ${formatByteSize(uploadProgress.totalBytes)} (${uploadProgress.percent}%)`
+                    : `${formatByteSize(uploadProgress.totalBytes)} — ${copy.memory.uploadIndexing}`}
+                </div>
+              </>
+            )}
+
+            {uploadProgress.message && (
+              <div
+                className="section-caption"
+                style={{
+                  color:
+                    uploadProgress.phase === "error"
+                      ? "var(--md-danger)"
+                      : "var(--md-on-surface)",
+                }}
+              >
+                {uploadProgress.message}
+              </div>
+            )}
+          </div>
+        )}
+
         <ExpandablePanel open={openPanel === "ingest" && isSuperadmin}>
           <div className="m3-section-block" style={{ gap: 14 }}>
             <label className="dropzone">
@@ -495,11 +577,23 @@ export function MemoryView({
                 multiple
                 style={{ display: "none" }}
                 accept=".pdf,.xlsx,.xls,.ods,.csv,.tsv,.docx,.txt,.md,.json,.sql,.prisma,.yaml,.yml,.db,.sqlite,.sqlite3"
-                onChange={(e) => void onFilesSelected(e.target.files)}
+                onChange={(e) => {
+                  const files = e.target.files;
+                  void onFilesSelected(files);
+                  e.target.value = "";
+                }}
               />
               <Upload size={22} color="var(--md-primary)" />
               <div style={{ fontWeight: 600, marginTop: 6 }}>
-                {ingesting ? copy.memory.uploadIndexing : copy.memory.uploadPrompt}
+                {ingesting && uploadProgress
+                  ? `${uploadProgress.fileName} (${formatByteSize(uploadProgress.totalBytes)}) — ${
+                      uploadProgress.phase === "uploading"
+                        ? `${uploadProgress.percent}%`
+                        : copy.memory.uploadIndexing
+                    }`
+                  : ingesting
+                    ? copy.memory.uploadIndexing
+                    : copy.memory.uploadPrompt}
               </div>
               <div className="section-caption">
                 {copy.memory.uploadLimitHint}

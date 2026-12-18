@@ -223,6 +223,7 @@ export class LlmRefinementEngine {
     checkedAt: number;
   } | null = null;
   private lastRuntimeError: string | null = null;
+  private readonly modelsWithoutThinkingBudget = new Set<string>();
   public activeMode: AiProviderId | "fallback_nllb" = "fallback_nllb";
 
   constructor(params: {
@@ -1102,6 +1103,7 @@ export class LlmRefinementEngine {
         },
       });
 
+    const useThinkingBudgetZero = !this.modelsWithoutThinkingBudget.has(cfg.model);
     let response = await fetch(url, {
       method: "POST",
       headers: {
@@ -1109,24 +1111,24 @@ export class LlmRefinementEngine {
         "x-goog-api-key": cfg.apiKey!,
       },
       signal,
-      body: buildBody(true),
+      body: buildBody(useThinkingBudgetZero),
     });
 
-    if (response.status === 400) {
-      const errText = await response.text().catch(() => "");
-      if (/thinking/i.test(errText)) {
-        response = await fetch(url, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": cfg.apiKey!,
-          },
-          signal,
-          body: buildBody(false),
-        });
-      } else {
-        throw new Error(`Gemini HTTP 400: ${errText.slice(0, 180)}`);
-      }
+    if (response.status === 400 && useThinkingBudgetZero) {
+      // Models such as Gemini 3.5 / 2.5 Pro / Gemma reject `thinkingBudget: 0`
+      // with generic `INVALID_ARGUMENT` or an explicit thinking message. Retry
+      // once without `thinkingConfig` and cache that capability per model.
+      await response.text().catch(() => "");
+      this.modelsWithoutThinkingBudget.add(cfg.model);
+      response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": cfg.apiKey!,
+        },
+        signal,
+        body: buildBody(false),
+      });
     }
 
     if (!response.ok || !response.body) {

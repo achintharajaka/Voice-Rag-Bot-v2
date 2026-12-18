@@ -329,6 +329,12 @@ export class OpenVikingStore {
     const uri = buildKnowledgeUri(sourceId);
     const createdAt = Date.now();
 
+    if (parsed.chunks.length === 0 && parsed.glossaryCandidates.length === 0) {
+      throw new Error(
+        `No selectable text could be extracted from "${safeSourceName}". Scanned image-only PDFs or empty files contain no searchable text.`
+      );
+    }
+
     if (parsed.chunks.length > 0) {
       const vectors = await this.embeddings.embedBatch(parsed.chunks);
       const rows: StoredDocumentRow[] = parsed.chunks.map((content, idx) => ({

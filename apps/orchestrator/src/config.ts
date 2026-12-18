@@ -58,6 +58,27 @@ export interface OrchestratorConfig {
   voiceTransport?: VoiceTransportRuntimeConfig;
 }
 
+const WORKSPACE_ROOT = path.resolve(import.meta.dirname, "../../..");
+
+function resolveWorkspacePath(
+  rawPath: string | undefined,
+  fallbackSubpath: string
+): string {
+  const candidate = (rawPath ?? "").trim();
+  if (candidate) {
+    const fromCwd = path.resolve(process.cwd(), candidate);
+    if (fs.existsSync(fromCwd)) return fromCwd;
+    if (!path.isAbsolute(candidate)) {
+      const fromRoot = path.resolve(WORKSPACE_ROOT, candidate);
+      if (fs.existsSync(fromRoot)) return fromRoot;
+    }
+    return fromCwd;
+  }
+  const rootFallback = path.resolve(WORKSPACE_ROOT, fallbackSubpath);
+  if (fs.existsSync(rootFallback)) return rootFallback;
+  return path.resolve(process.cwd(), fallbackSubpath);
+}
+
 function firstExisting(candidates: string[], fallback: string): string {
   for (const c of candidates) {
     if (c && fs.existsSync(c)) return c;
@@ -81,7 +102,7 @@ export function loadOrchestratorConfig(): OrchestratorConfig {
     ? rawProvider
     : "ollama";
 
-  const modelsRoot = path.resolve(process.env.MODELS_DIR ?? "./models");
+  const modelsRoot = resolveWorkspacePath(process.env.MODELS_DIR, "models");
   const ttsRoot = path.join(modelsRoot, "tts");
 
   const siFemaleModel = firstExisting(
@@ -171,11 +192,15 @@ export function loadOrchestratorConfig(): OrchestratorConfig {
   return {
     host: process.env.ORCHESTRATOR_HOST ?? "127.0.0.1",
     port: Number(process.env.ORCHESTRATOR_PORT ?? "3456"),
-    hfCacheDir: path.resolve(process.env.HF_CACHE_DIR ?? path.join(modelsRoot, "hf-cache")),
+    hfCacheDir: resolveWorkspacePath(
+      process.env.HF_CACHE_DIR,
+      path.join("models", "hf-cache")
+    ),
     hfLocalOnly: process.env.HF_LOCAL_ONLY === "true",
 
-    vadModelPath: path.resolve(
-      process.env.VAD_MODEL_PATH ?? path.join(modelsRoot, "vad", "silero_vad.onnx")
+    vadModelPath: resolveWorkspacePath(
+      process.env.VAD_MODEL_PATH,
+      path.join("models", "vad", "silero_vad.onnx")
     ),
     vadThreshold: Number(process.env.VAD_THRESHOLD ?? "0.5"),
     vadTrailSilenceMs: Number(process.env.VAD_TRAIL_SILENCE_MS ?? "350"),
@@ -215,8 +240,9 @@ export function loadOrchestratorConfig(): OrchestratorConfig {
     maxClauseChars: Number(process.env.MAX_CLAUSE_CHARS ?? "65"),
 
     mcpHttpUrl: process.env.MCP_HTTP_URL || undefined,
-    mcpServerEntry: path.resolve(
-      process.env.MCP_SERVER_ENTRY ?? "../mcp-server/dist/index.js"
+    mcpServerEntry: resolveWorkspacePath(
+      process.env.MCP_SERVER_ENTRY,
+      path.join("apps", "mcp-server", "dist", "index.js")
     ),
 
     ttsVoices: {

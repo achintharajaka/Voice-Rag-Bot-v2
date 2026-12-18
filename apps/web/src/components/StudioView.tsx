@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type DragEvent, type ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -6,14 +6,19 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Columns2,
   Download,
   HelpCircle,
   History,
+  Maximize2,
   MessageCircle,
   Mic,
   MicOff,
+  Minimize2,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Rows3,
   Send,
   SlidersHorizontal,
   Square,
@@ -42,6 +47,12 @@ import {
 } from "@voice-rag/shared";
 import { computeServiceDiagnostics } from "../lib/diagnostics.js";
 import { getCopy } from "../lib/i18n.js";
+import {
+  DEFAULT_HOME_SECTION_ORDER,
+  moveSectionByDelta,
+  reorderSectionByDrop,
+  type HomeSectionId,
+} from "../lib/layout-order.js";
 import { AudioVisualizer } from "./AudioVisualizer.js";
 import {
   AnimatedCheckbox,
@@ -53,6 +64,7 @@ import {
   SkeletonLines,
   TextSwap,
 } from "./MotionPrimitives.js";
+import { SectionReorderControls } from "./SectionReorderControls.js";
 import {
   CONVERSATION_PRESETS_BY_LANG,
   getLangNative,
@@ -124,6 +136,12 @@ interface StudioViewProps {
   onExportTranscript: () => void;
   health: SubsystemHealth | null;
   lastMetrics: LatencyMetrics | null;
+  sectionOrder: HomeSectionId[];
+  onChangeSectionOrder: (next: HomeSectionId[]) => void;
+  stackLayout: boolean;
+  onChangeStackLayout: (stacked: boolean) => void;
+  diagnosticsMinimized: boolean;
+  onChangeDiagnosticsMinimized: (minimized: boolean) => void;
 }
 
 export function StudioView({
@@ -183,14 +201,68 @@ export function StudioView({
   onExportTranscript,
   health,
   lastMetrics,
+  sectionOrder,
+  onChangeSectionOrder,
+  stackLayout,
+  onChangeStackLayout,
+  diagnosticsMinimized,
+  onChangeDiagnosticsMinimized,
 }: StudioViewProps) {
   const copy = getCopy(uiLang);
   const [composeDirection, setComposeDirection] = useState<"forward" | "reply">("forward");
   const [draftText, setDraftText] = useState("");
   const [showMoreOptions, setShowMoreOptions] = useState(false);
   const [showHealthyDiagnostics, setShowHealthyDiagnostics] = useState(true);
+  const [draggedSection, setDraggedSection] = useState<HomeSectionId | null>(null);
+  const [dragOverSection, setDragOverSection] = useState<HomeSectionId | null>(null);
   const [activeReplayId, setActiveReplayId] = useState<string | null>(null);
   const [savedTurnIds, setSavedTurnIds] = useState<Record<string, boolean>>({});
+
+  const isCustomOrder =
+    sectionOrder.some((id, idx) => id !== DEFAULT_HOME_SECTION_ORDER[idx]) || stackLayout;
+
+  const makeDragHandlers = (id: HomeSectionId) => ({
+    draggable: true,
+    onDragStart: (e: DragEvent<HTMLElement>) => {
+      e.dataTransfer.effectAllowed = "move";
+      setDraggedSection(id);
+    },
+    onDragOver: (e: DragEvent<HTMLElement>) => {
+      e.preventDefault();
+      if (dragOverSection !== id) setDragOverSection(id);
+    },
+    onDragLeave: () => {
+      if (dragOverSection === id) setDragOverSection(null);
+    },
+    onDrop: (e: DragEvent<HTMLElement>) => {
+      e.preventDefault();
+      if (draggedSection && draggedSection !== id) {
+        onChangeSectionOrder(reorderSectionByDrop(sectionOrder, draggedSection, id));
+      }
+      setDraggedSection(null);
+      setDragOverSection(null);
+    },
+    onDragEnd: () => {
+      setDraggedSection(null);
+      setDragOverSection(null);
+    },
+  });
+
+  const renderSectionOrderButtons = (id: HomeSectionId, label?: string) => {
+    const idx = sectionOrder.indexOf(id);
+    return (
+      <SectionReorderControls
+        canMoveUp={idx > 0}
+        canMoveDown={idx >= 0 && idx < sectionOrder.length - 1}
+        onMoveUp={() => onChangeSectionOrder(moveSectionByDelta(sectionOrder, id, -1))}
+        onMoveDown={() => onChangeSectionOrder(moveSectionByDelta(sectionOrder, id, 1))}
+        dragTitle={copy.diagnostics.layoutDragTitle}
+        moveUpTitle={copy.diagnostics.layoutMoveUp}
+        moveDownTitle={copy.diagnostics.layoutMoveDown}
+        label={label}
+      />
+    );
+  };
 
   const diagnostics = computeServiceDiagnostics(health, uiLang);
   const sortedDiagnostics = [...diagnostics.items].sort((a, b) => {
@@ -271,153 +343,215 @@ export function StudioView({
             </span>
             {copy.studio.subsystemsTitle}
           </button>
-        </div>
-      </div>
 
-      {/* Live Service Health & Setup Diagnostics (Ready ONLY when verified) */}
-      <section className="m3-card diag-card" aria-label={copy.diagnostics.title}>
-        <div className="card-header-row">
-          <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <h2 className="section-heading">{copy.diagnostics.title}</h2>
-              <span
-                className={`m3-badge ${
-                  diagnostics.overallStatus === "ok"
-                    ? "ok"
-                    : diagnostics.overallStatus === "warn"
-                      ? "warn"
-                      : diagnostics.overallStatus === "error"
-                        ? "err"
-                        : ""
-                }`}
-              >
-                {diagnostics.overallStatus === "ok" ? (
-                  <CheckCircle2 size={14} />
-                ) : diagnostics.overallStatus === "error" ? (
-                  <XCircle size={14} />
-                ) : (
-                  <AlertTriangle size={14} />
-                )}
-                {diagnostics.overallLabel} ({diagnostics.readyCount}/{diagnostics.totalCount})
-              </span>
-            </div>
-            <p className="section-caption" style={{ marginTop: 3 }}>
-              {copy.diagnostics.subtitle}
-            </p>
-          </div>
+          <button
+            type="button"
+            className="m3-btn"
+            onClick={() => onChangeStackLayout(!stackLayout)}
+            title={stackLayout ? copy.diagnostics.layoutSplitBtn : copy.diagnostics.layoutStackBtn}
+          >
+            {stackLayout ? <Columns2 size={14} /> : <Rows3 size={14} />}
+            {stackLayout ? copy.diagnostics.layoutSplitBtn : copy.diagnostics.layoutStackBtn}
+          </button>
 
-          <div className="chips-row">
-            <button
-              type="button"
-              className="m3-btn"
-              onClick={() => setShowHealthyDiagnostics((v) => !v)}
-            >
-              {showHealthyDiagnostics
-                ? copy.diagnostics.hideHealthyBtn
-                : copy.diagnostics.showAllBtn}
-            </button>
+          {isCustomOrder && (
             <button
               type="button"
               className="m3-btn tonal"
-              disabled={refreshingHealth}
-              onClick={() => void onRefreshHealth()}
+              onClick={() => {
+                onChangeSectionOrder([...DEFAULT_HOME_SECTION_ORDER]);
+                onChangeStackLayout(false);
+              }}
             >
-              <RefreshCw size={14} /> {copy.diagnostics.refreshBtn}
+              <RotateCcw size={14} /> {copy.diagnostics.layoutResetBtn}
             </button>
-          </div>
+          )}
         </div>
+      </div>
 
-        <div className="diag-grid">
-          {(visibleDiagnostics.length > 0 ? visibleDiagnostics : sortedDiagnostics).map((item) => (
-            <div key={item.id} className={`diag-item ${item.status}`}>
-              <div className="diag-item-header">
-                <span className="diag-item-title">{item.label}</span>
-                <span
-                  className={`m3-badge ${
-                    item.status === "ok"
-                      ? "ok"
-                      : item.status === "warn"
-                        ? "warn"
-                        : item.status === "error"
-                          ? "err"
-                          : ""
-                  }`}
-                >
-                  {item.status === "ok" ? (
-                    <CheckCircle2 size={12} />
-                  ) : item.status === "error" ? (
-                    <XCircle size={12} />
-                  ) : (
-                    <AlertTriangle size={12} />
-                  )}
-                  {item.statusBadge}
-                </span>
-              </div>
-
-              <div className="diag-item-detail">{item.detail}</div>
-
-              {item.status !== "ok" && item.status !== "checking" && (
-                <div className="diag-item-actions">
-                  <button
-                    type="button"
-                    className="m3-btn filled"
-                    style={{ minHeight: 30, padding: "0 11px", fontSize: "0.78rem" }}
-                    onClick={() => onOpenSetupGuide(item.setupTopic)}
-                  >
-                    <HelpCircle size={13} /> {copy.diagnostics.setupGuideBtn}
-                  </button>
-                  {item.actionTab === "models" && (
-                    <button
-                      type="button"
-                      className="m3-btn tonal"
-                      style={{ minHeight: 30, padding: "0 11px", fontSize: "0.78rem" }}
-                      onClick={onOpenModels}
+      {(() => {
+        const renderDiagnosticsSection = (): ReactNode => (
+          <div
+            key="home-sec-diagnostics"
+            className={`section-shell ${draggedSection === "diagnostics" ? "dragging" : ""} ${
+              dragOverSection === "diagnostics" ? "drag-over" : ""
+            }`}
+            {...makeDragHandlers("diagnostics")}
+          >
+            {/* Live Service Health & Setup Diagnostics (Ready ONLY when verified) */}
+            <section className="m3-card diag-card" aria-label={copy.diagnostics.title}>
+              <div className="card-header-row">
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <h2 className="section-heading">{copy.diagnostics.title}</h2>
+                    <span
+                      className={`m3-badge ${
+                        diagnostics.overallStatus === "ok"
+                          ? "ok"
+                          : diagnostics.overallStatus === "warn"
+                            ? "warn"
+                            : diagnostics.overallStatus === "error"
+                              ? "err"
+                              : ""
+                      }`}
                     >
-                      <Wrench size={13} /> {copy.diagnostics.fixInModelsBtn}
-                    </button>
-                  )}
-                  {item.actionTab === "memory" && (
-                    <button
-                      type="button"
-                      className="m3-btn tonal"
-                      style={{ minHeight: 30, padding: "0 11px", fontSize: "0.78rem" }}
-                      onClick={onOpenMemory}
-                    >
-                      <Wrench size={13} /> {copy.diagnostics.fixInMemoryBtn}
-                    </button>
+                      {diagnostics.overallStatus === "ok" ? (
+                        <CheckCircle2 size={14} />
+                      ) : diagnostics.overallStatus === "error" ? (
+                        <XCircle size={14} />
+                      ) : (
+                        <AlertTriangle size={14} />
+                      )}
+                      {diagnostics.overallLabel} ({diagnostics.readyCount}/{diagnostics.totalCount})
+                    </span>
+                  </div>
+                  {!diagnosticsMinimized && (
+                    <p className="section-caption" style={{ marginTop: 3 }}>
+                      {copy.diagnostics.subtitle}
+                    </p>
                   )}
                 </div>
-              )}
-            </div>
-          ))}
-        </div>
-      </section>
 
-      <div className="studio-grid">
-        {/* Left Region: Mode Switcher, Language Controls & Visualizer */}
-        <div className="studio-left-col">
-          <section className="m3-card">
-            <div className="card-header-row" style={{ gap: 10 }}>
-              <div className="m3-segmented" role="group" aria-label="Interaction mode">
-                <button
-                  type="button"
-                  className={`m3-seg-btn ${isConversation ? "active" : ""}`}
-                  onClick={() => onChangeInteractionMode("conversation")}
-                >
-                  <MessageCircle size={14} style={{ verticalAlign: "middle", marginRight: 5 }} />
-                  {copy.studio.modeConversation}
-                </button>
-                <button
-                  type="button"
-                  className={`m3-seg-btn ${!isConversation ? "active" : ""}`}
-                  onClick={() => onChangeInteractionMode("translate")}
-                >
-                  <ArrowLeftRight size={14} style={{ verticalAlign: "middle", marginRight: 5 }} />
-                  {copy.studio.modeTranslator}
-                </button>
+                <div className="chips-row">
+                  {!diagnosticsMinimized && (
+                    <button
+                      type="button"
+                      className="m3-btn"
+                      onClick={() => setShowHealthyDiagnostics((v) => !v)}
+                    >
+                      {showHealthyDiagnostics
+                        ? copy.diagnostics.hideHealthyBtn
+                        : copy.diagnostics.showAllBtn}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="m3-btn tonal"
+                    disabled={refreshingHealth}
+                    onClick={() => void onRefreshHealth()}
+                  >
+                    <RefreshCw size={14} /> {copy.diagnostics.refreshBtn}
+                  </button>
+                  <button
+                    type="button"
+                    className="m3-btn"
+                    onClick={() => onChangeDiagnosticsMinimized(!diagnosticsMinimized)}
+                    aria-expanded={!diagnosticsMinimized}
+                  >
+                    {diagnosticsMinimized ? <Maximize2 size={14} /> : <Minimize2 size={14} />}
+                    {diagnosticsMinimized
+                      ? copy.diagnostics.expandBtn
+                      : copy.diagnostics.minimizeBtn}
+                  </button>
+                  {renderSectionOrderButtons("diagnostics")}
+                </div>
               </div>
-              <span className="m3-badge primary">{activeEnginePreset.label}</span>
-            </div>
+
+              <ExpandablePanel open={!diagnosticsMinimized}>
+                <div className="diag-grid" style={{ paddingTop: 4 }}>
+                  {(visibleDiagnostics.length > 0 ? visibleDiagnostics : sortedDiagnostics).map(
+                    (item) => (
+                      <div key={item.id} className={`diag-item ${item.status}`}>
+                        <div className="diag-item-header">
+                          <span className="diag-item-title">{item.label}</span>
+                          <span
+                            className={`m3-badge ${
+                              item.status === "ok"
+                                ? "ok"
+                                : item.status === "warn"
+                                  ? "warn"
+                                  : item.status === "error"
+                                    ? "err"
+                                    : ""
+                            }`}
+                          >
+                            {item.status === "ok" ? (
+                              <CheckCircle2 size={12} />
+                            ) : item.status === "error" ? (
+                              <XCircle size={12} />
+                            ) : (
+                              <AlertTriangle size={12} />
+                            )}
+                            {item.statusBadge}
+                          </span>
+                        </div>
+
+                        <div className="diag-item-detail">{item.detail}</div>
+
+                        {item.status !== "ok" && item.status !== "checking" && (
+                          <div className="diag-item-actions">
+                            <button
+                              type="button"
+                              className="m3-btn filled"
+                              style={{ minHeight: 30, padding: "0 11px", fontSize: "0.78rem" }}
+                              onClick={() => onOpenSetupGuide(item.setupTopic)}
+                            >
+                              <HelpCircle size={13} /> {copy.diagnostics.setupGuideBtn}
+                            </button>
+                            {item.actionTab === "models" && (
+                              <button
+                                type="button"
+                                className="m3-btn tonal"
+                                style={{ minHeight: 30, padding: "0 11px", fontSize: "0.78rem" }}
+                                onClick={onOpenModels}
+                              >
+                                <Wrench size={13} /> {copy.diagnostics.fixInModelsBtn}
+                              </button>
+                            )}
+                            {item.actionTab === "memory" && (
+                              <button
+                                type="button"
+                                className="m3-btn tonal"
+                                style={{ minHeight: 30, padding: "0 11px", fontSize: "0.78rem" }}
+                                onClick={onOpenMemory}
+                              >
+                                <Wrench size={13} /> {copy.diagnostics.fixInMemoryBtn}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  )}
+                </div>
+              </ExpandablePanel>
+            </section>
+          </div>
+        );
+
+        const renderControlsSection = (): ReactNode => (
+          <div
+            key="home-sec-controls"
+            className={`section-shell ${draggedSection === "controls" ? "dragging" : ""} ${
+              dragOverSection === "controls" ? "drag-over" : ""
+            }`}
+            {...makeDragHandlers("controls")}
+          >
+            <section className="m3-card">
+              <div className="card-header-row" style={{ gap: 10 }}>
+                <div className="m3-segmented" role="group" aria-label="Interaction mode">
+                  <button
+                    type="button"
+                    className={`m3-seg-btn ${isConversation ? "active" : ""}`}
+                    onClick={() => onChangeInteractionMode("conversation")}
+                  >
+                    <MessageCircle size={14} style={{ verticalAlign: "middle", marginRight: 5 }} />
+                    {copy.studio.modeConversation}
+                  </button>
+                  <button
+                    type="button"
+                    className={`m3-seg-btn ${!isConversation ? "active" : ""}`}
+                    onClick={() => onChangeInteractionMode("translate")}
+                  >
+                    <ArrowLeftRight size={14} style={{ verticalAlign: "middle", marginRight: 5 }} />
+                    {copy.studio.modeTranslator}
+                  </button>
+                </div>
+                <div className="chips-row">
+                  <span className="m3-badge primary">{activeEnginePreset.label}</span>
+                  {renderSectionOrderButtons("controls")}
+                </div>
+              </div>
 
             {isConversation ? (
               <div className="lang-row">
@@ -601,10 +735,34 @@ export function StudioView({
               </button>
             </div>
           </section>
+          </div>
+        );
 
-          {/* Hero Visualizer wrapped in Subtle 3D Pointer Tilt */}
-          <InteractiveTilt>
-            <AudioVisualizer
+        const renderVisualizerSection = (): ReactNode => (
+          <div
+            key="home-sec-visualizer"
+            className={`section-shell ${draggedSection === "visualizer" ? "dragging" : ""} ${
+              dragOverSection === "visualizer" ? "drag-over" : ""
+            }`}
+            style={{ display: "flex", flexDirection: "column", gap: 10 }}
+            {...makeDragHandlers("visualizer")}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                padding: "0 6px",
+              }}
+            >
+              <span className="section-caption" style={{ fontWeight: 600 }}>
+                {copy.diagnostics.sectionLabels.visualizer}
+              </span>
+              {renderSectionOrderButtons("visualizer")}
+            </div>
+            {/* Hero Visualizer wrapped in Subtle 3D Pointer Tilt */}
+            <InteractiveTilt>
+              <AudioVisualizer
               getAnalysers={getAnalysers}
               micActive={micActive}
               vadSpeaking={vadSpeaking}
@@ -698,20 +856,28 @@ export function StudioView({
             </section>
           </ExpandablePanel>
         </div>
+        );
 
-        {/* Right Region: Session Transcript + Pull-to-Refresh + Composer */}
-        <div className="studio-right-col">
-          <section className="m3-card">
-            <div className="card-header-row">
-              <div>
-                <h2 className="section-heading">
-                  Session Transcript (<RollingNumber value={turns.length} />)
-                </h2>
-                <p className="section-caption">
-                  Saved locally in SQLite and indexed into {activeEnginePreset.label}
-                </p>
-              </div>
-              <div className="chips-row">
+        const renderTranscriptSection = (): ReactNode => (
+          <div
+            key="home-sec-transcript"
+            className={`section-shell ${draggedSection === "transcript" ? "dragging" : ""} ${
+              dragOverSection === "transcript" ? "drag-over" : ""
+            }`}
+            {...makeDragHandlers("transcript")}
+          >
+            <section className="m3-card">
+              <div className="card-header-row">
+                <div>
+                  <h2 className="section-heading">
+                    Session Transcript (<RollingNumber value={turns.length} />)
+                  </h2>
+                  <p className="section-caption">
+                    Saved locally in SQLite and indexed into {activeEnginePreset.label}
+                  </p>
+                </div>
+                <div className="chips-row">
+                  {renderSectionOrderButtons("transcript")}
                 {savedSessions.length > 0 && (
                   <div className="stack-hover" style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "2px 6px", borderRadius: 999 }}>
                     <History size={14} color="var(--md-on-surface-variant)" />
@@ -986,7 +1152,83 @@ export function StudioView({
             </PullToRefreshContainer>
           </section>
         </div>
-      </div>
+        );
+
+        const renderSingleSection = (id: HomeSectionId): ReactNode => {
+          switch (id) {
+            case "diagnostics":
+              return renderDiagnosticsSection();
+            case "controls":
+              return renderControlsSection();
+            case "visualizer":
+              return renderVisualizerSection();
+            case "transcript":
+              return renderTranscriptSection();
+          }
+        };
+
+        if (stackLayout) {
+          return sectionOrder.map((id) => renderSingleSection(id));
+        }
+
+        // In 2-column mode, pair consecutive non-diagnostics sections seamlessly
+        // while always placing diagnostics full-width at its chosen vertical position.
+        const blocks: ReactNode[] = [];
+        let studioRun: HomeSectionId[] = [];
+
+        const flushStudioRun = (keySuffix: string) => {
+          if (studioRun.length === 0) return;
+          const hasTranscript = studioRun.includes("transcript");
+          const sideItems = studioRun.filter((s) => s !== "transcript");
+          if (hasTranscript && sideItems.length > 0) {
+            const transcriptFirst = studioRun[0] === "transcript";
+            blocks.push(
+              <div
+                key={`studio-pair-${keySuffix}`}
+                className={`studio-grid ${transcriptFirst ? "reversed" : ""}`}
+              >
+                {transcriptFirst ? (
+                  <>
+                    <div className="studio-right-col">{renderTranscriptSection()}</div>
+                    <div className="studio-left-col">
+                      {sideItems.map((s) => renderSingleSection(s))}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="studio-left-col">
+                      {sideItems.map((s) => renderSingleSection(s))}
+                    </div>
+                    <div className="studio-right-col">{renderTranscriptSection()}</div>
+                  </>
+                )}
+              </div>
+            );
+          } else {
+            blocks.push(
+              <div
+                key={`studio-run-${keySuffix}`}
+                style={{ display: "flex", flexDirection: "column", gap: 16 }}
+              >
+                {studioRun.map((s) => renderSingleSection(s))}
+              </div>
+            );
+          }
+          studioRun = [];
+        };
+
+        sectionOrder.forEach((id, idx) => {
+          if (id === "diagnostics") {
+            flushStudioRun(`before-${idx}`);
+            blocks.push(renderDiagnosticsSection());
+          } else {
+            studioRun.push(id);
+          }
+        });
+        flushStudioRun("end");
+
+        return blocks;
+      })()}
     </div>
   );
 }

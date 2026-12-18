@@ -496,4 +496,40 @@ describe("OpenViking LanceDB Context Store, Multi-Format Knowledge & Memory", ()
       await store.close();
     }
   });
+
+  it("rejects empty or scanned-image PDFs clearly instead of silently returning zero chunks", async () => {
+    const store = await makeTempStore();
+    try {
+      const header = "%PDF-1.4\n";
+      const objs = [
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n",
+      ];
+      let offset = header.length;
+      const offsets: number[] = [];
+      for (const obj of objs) {
+        offsets.push(offset);
+        offset += obj.length;
+      }
+      const xrefStart = offset;
+      const xrefLines = [
+        "xref\n0 4\n",
+        "0000000000 65535 f \n",
+        ...offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`),
+        "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n",
+        `${xrefStart}\n%%EOF\n`,
+      ];
+      const blankPdf = Buffer.from(header + objs.join("") + xrefLines.join(""), "utf8");
+
+      await expect(
+        store.ingestKnowledge({
+          sourceName: "scanned-empty.pdf",
+          bufferBase64: blankPdf.toString("base64"),
+        })
+      ).rejects.toThrow(/No selectable text/i);
+    } finally {
+      await store.close();
+    }
+  });
 });
