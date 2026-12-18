@@ -104,13 +104,22 @@ export class OpenVikingMcpClient {
   private async callJsonTool<T>(
     name: string,
     args: Record<string, unknown>,
-    fallback: T
+    fallback: T,
+    timeoutMs?: number
   ): Promise<T> {
     if (!this.client || !this.isConnected) return fallback;
-    const res = await this.client.callTool({ name, arguments: args });
+    const res = await this.client.callTool(
+      { name, arguments: args },
+      undefined,
+      timeoutMs ? { timeout: timeoutMs } : undefined
+    );
     const items = res.content as { type: string; text?: string }[];
-    if (!items[0]?.text) return fallback;
-    return JSON.parse(items[0].text) as T;
+    const text = items[0]?.text;
+    if ((res as { isError?: boolean }).isError) {
+      throw new Error(text || `MCP tool ${name} failed.`);
+    }
+    if (!text) return fallback;
+    return JSON.parse(text) as T;
   }
 
   async retrieveContextWithWatchdog(
@@ -207,7 +216,8 @@ export class OpenVikingMcpClient {
         text_content: params.textContent,
         buffer_base64: params.bufferBase64,
       },
-      null
+      null,
+      600_000
     );
   }
 

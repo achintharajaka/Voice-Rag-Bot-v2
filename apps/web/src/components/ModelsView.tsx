@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type DragEvent } from "react";
 import {
   CheckCircle2,
   Database,
@@ -9,6 +9,7 @@ import {
   Mic,
   PhoneCall,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Volume2,
   VolumeX,
@@ -31,8 +32,15 @@ import {
   type VoiceTransportPublicConfig,
 } from "@voice-rag/shared";
 import { getCopy } from "../lib/i18n.js";
+import {
+  DEFAULT_MODELS_SECTION_ORDER,
+  moveSectionByDelta,
+  reorderSectionByDrop,
+  type ModelsSectionId,
+} from "../lib/layout-order.js";
 import { LANG_OPTIONS, VOICE_PERSONA_LABELS } from "../lib/ui-types.js";
 import { SkeletonLines, SuccessCheck, TextSwap } from "./MotionPrimitives.js";
+import { SectionReorderControls } from "./SectionReorderControls.js";
 
 export interface ProviderCredentialHint {
   hasKey: boolean;
@@ -103,6 +111,8 @@ interface ModelsViewProps {
   onToggleTts: () => void;
   onToggleHalfDuplex: () => void;
   health: SubsystemHealth | null;
+  sectionOrder: ModelsSectionId[];
+  onChangeSectionOrder: (next: ModelsSectionId[]) => void;
   onReturnToStudio: () => void;
 }
 
@@ -152,6 +162,8 @@ export function ModelsView({
   onToggleTts,
   onToggleHalfDuplex,
   health,
+  sectionOrder,
+  onChangeSectionOrder,
   onReturnToStudio,
 }: ModelsViewProps) {
   const copy = getCopy(uiLang);
@@ -168,6 +180,54 @@ export function ModelsView({
   const [pendingPbxPassword, setPendingPbxPassword] = useState("");
   const [pendingAriPassword, setPendingAriPassword] = useState("");
   const [pendingEslPassword, setPendingEslPassword] = useState("");
+  const [draggedSection, setDraggedSection] = useState<ModelsSectionId | null>(null);
+  const [dragOverSection, setDragOverSection] = useState<ModelsSectionId | null>(null);
+
+  const isCustomOrder = sectionOrder.some(
+    (id, idx) => id !== DEFAULT_MODELS_SECTION_ORDER[idx]
+  );
+
+  const makeDragHandlers = (id: ModelsSectionId) => ({
+    draggable: true,
+    onDragStart: (e: DragEvent<HTMLElement>) => {
+      e.dataTransfer.effectAllowed = "move";
+      setDraggedSection(id);
+    },
+    onDragOver: (e: DragEvent<HTMLElement>) => {
+      e.preventDefault();
+      if (dragOverSection !== id) setDragOverSection(id);
+    },
+    onDragLeave: () => {
+      if (dragOverSection === id) setDragOverSection(null);
+    },
+    onDrop: (e: DragEvent<HTMLElement>) => {
+      e.preventDefault();
+      if (draggedSection && draggedSection !== id) {
+        onChangeSectionOrder(reorderSectionByDrop(sectionOrder, draggedSection, id));
+      }
+      setDraggedSection(null);
+      setDragOverSection(null);
+    },
+    onDragEnd: () => {
+      setDraggedSection(null);
+      setDragOverSection(null);
+    },
+  });
+
+  const renderSectionOrderButtons = (id: ModelsSectionId) => {
+    const idx = sectionOrder.indexOf(id);
+    return (
+      <SectionReorderControls
+        canMoveUp={idx > 0}
+        canMoveDown={idx >= 0 && idx < sectionOrder.length - 1}
+        onMoveUp={() => onChangeSectionOrder(moveSectionByDelta(sectionOrder, id, -1))}
+        onMoveDown={() => onChangeSectionOrder(moveSectionByDelta(sectionOrder, id, 1))}
+        dragTitle={copy.diagnostics.layoutDragTitle}
+        moveUpTitle={copy.diagnostics.layoutMoveUp}
+        moveDownTitle={copy.diagnostics.layoutMoveDown}
+      />
+    );
+  };
   const selectedPreset = PROVIDER_CATALOG[aiProvider];
   const selectedMemPreset = MEMORY_ENGINE_CATALOG[memoryEngine];
   const selectedTransportPreset = VOICE_TRANSPORT_CATALOG[voiceTransportConfig.transport];
@@ -235,26 +295,50 @@ export function ModelsView({
             {copy.models.aiSubtitle}
           </p>
         </div>
-        <button type="button" className="m3-btn filled" onClick={onReturnToStudio}>
-          <Mic size={16} /> {copy.info.backToHomeBtn}
-        </button>
+        <div className="chips-row">
+          {isCustomOrder && (
+            <button
+              type="button"
+              className="m3-btn tonal"
+              onClick={() => onChangeSectionOrder([...DEFAULT_MODELS_SECTION_ORDER])}
+            >
+              <RotateCcw size={14} /> {copy.diagnostics.layoutResetBtn}
+            </button>
+          )}
+          <button type="button" className="m3-btn filled" onClick={onReturnToStudio}>
+            <Mic size={16} /> {copy.info.backToHomeBtn}
+          </button>
+        </div>
       </div>
 
-      {/* Master-Detail AI Service Configuration */}
-      <section className="m3-card">
-        <div className="card-header-row">
-          <div>
-            <h2 className="section-heading">{copy.models.aiTitle}</h2>
-            <p className="section-caption">
-              {copy.models.aiSubtitle}
-            </p>
-          </div>
-          {!isSuperadmin && (
-            <span className="m3-badge">
-              <Lock size={13} /> {copy.models.superadminLockNotice}
-            </span>
-          )}
-        </div>
+      {sectionOrder.map((secId) => {
+        if (secId === "ai") {
+          return (
+            <div
+              key="mod-sec-ai"
+              className={`section-shell ${draggedSection === "ai" ? "dragging" : ""} ${
+                dragOverSection === "ai" ? "drag-over" : ""
+              }`}
+              {...makeDragHandlers("ai")}
+            >
+              {/* Master-Detail AI Service Configuration */}
+              <section className="m3-card">
+                <div className="card-header-row">
+                  <div>
+                    <h2 className="section-heading">{copy.models.aiTitle}</h2>
+                    <p className="section-caption">
+                      {copy.models.aiSubtitle}
+                    </p>
+                  </div>
+                  <div className="chips-row">
+                    {!isSuperadmin && (
+                      <span className="m3-badge">
+                        <Lock size={13} /> {copy.models.superadminLockNotice}
+                      </span>
+                    )}
+                    {renderSectionOrderButtons("ai")}
+                  </div>
+                </div>
 
         <div className="models-master-detail">
           <div className="provider-list" role="listbox" aria-label="AI Providers">
@@ -435,21 +519,36 @@ export function ModelsView({
           </div>
         </div>
       </section>
+            </div>
+          );
+        }
 
-      {/* Free MIT Open-Source Memory Engine Switcher (OpenViking | Hindsight | Supermemory) */}
-      <section className="m3-card">
-        <div className="card-header-row">
-          <div>
-            <h2 className="section-heading">
-              <Database size={16} style={{ verticalAlign: "middle", marginRight: 6 }} />
-              {copy.models.memTitle}
-            </h2>
-            <p className="section-caption">
-              {copy.models.memSubtitle}
-            </p>
-          </div>
-          <span className="m3-badge ok">{selectedMemPreset.license}</span>
-        </div>
+        if (secId === "memory") {
+          return (
+            <div
+              key="mod-sec-memory"
+              className={`section-shell ${draggedSection === "memory" ? "dragging" : ""} ${
+                dragOverSection === "memory" ? "drag-over" : ""
+              }`}
+              {...makeDragHandlers("memory")}
+            >
+              {/* Free MIT Open-Source Memory Engine Switcher */}
+              <section className="m3-card">
+                <div className="card-header-row">
+                  <div>
+                    <h2 className="section-heading">
+                      <Database size={16} style={{ verticalAlign: "middle", marginRight: 6 }} />
+                      {copy.models.memTitle}
+                    </h2>
+                    <p className="section-caption">
+                      {copy.models.memSubtitle}
+                    </p>
+                  </div>
+                  <div className="chips-row">
+                    <span className="m3-badge ok">{selectedMemPreset.license}</span>
+                    {renderSectionOrderButtons("memory")}
+                  </div>
+                </div>
 
         <div className="models-master-detail">
           <div className="provider-list" role="listbox" aria-label="Memory Engines">
@@ -653,21 +752,36 @@ export function ModelsView({
           </div>
         </div>
       </section>
+            </div>
+          );
+        }
 
-      {/* Voice Transport & SIP / PBX Switcher */}
-      <section className="m3-card">
-        <div className="card-header-row">
-          <div>
-            <h2 className="section-heading">
-              <PhoneCall size={16} style={{ verticalAlign: "middle", marginRight: 6 }} />
-              {copy.models.transportTitle}
-            </h2>
-            <p className="section-caption">
-              {copy.models.transportSubtitle}
-            </p>
-          </div>
-          <span className="m3-badge ok">{selectedTransportPreset.license}</span>
-        </div>
+        if (secId === "transport") {
+          return (
+            <div
+              key="mod-sec-transport"
+              className={`section-shell ${draggedSection === "transport" ? "dragging" : ""} ${
+                dragOverSection === "transport" ? "drag-over" : ""
+              }`}
+              {...makeDragHandlers("transport")}
+            >
+              {/* Voice Transport & SIP / PBX Switcher */}
+              <section className="m3-card">
+                <div className="card-header-row">
+                  <div>
+                    <h2 className="section-heading">
+                      <PhoneCall size={16} style={{ verticalAlign: "middle", marginRight: 6 }} />
+                      {copy.models.transportTitle}
+                    </h2>
+                    <p className="section-caption">
+                      {copy.models.transportSubtitle}
+                    </p>
+                  </div>
+                  <div className="chips-row">
+                    <span className="m3-badge ok">{selectedTransportPreset.license}</span>
+                    {renderSectionOrderButtons("transport")}
+                  </div>
+                </div>
 
         <div className="models-master-detail">
           <div className="provider-list" role="listbox" aria-label="Voice Transports">
@@ -1149,28 +1263,42 @@ export function ModelsView({
           </div>
         </div>
       </section>
+            </div>
+          );
+        }
 
-      {/* Voice Models and Speech Engines */}
-      <section className="m3-card">
-        <div className="card-header-row">
-          <div>
-            <h2 className="section-heading">{copy.models.voicesTitle}</h2>
-            <p className="section-caption">
-              {copy.models.voicesSubtitle}
-            </p>
-          </div>
-          <div className="chips-row">
-            <button type="button" className="m3-btn" onClick={onToggleTts}>
-              <span key={String(ttsEnabled)} className="icon-swap">
-                {ttsEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
-              </span>
-              <TextSwap text={ttsEnabled ? copy.studio.ttsOn : copy.studio.ttsMuted} />
-            </button>
-            <button type="button" className="m3-btn" onClick={onToggleHalfDuplex}>
-              <TextSwap text={halfDuplexGuard ? copy.studio.echoGuardOn : copy.studio.fullDuplex} />
-            </button>
-          </div>
-        </div>
+        return (
+          <div
+            key="mod-sec-voices"
+            className={`section-shell ${draggedSection === "voices" ? "dragging" : ""} ${
+              dragOverSection === "voices" ? "drag-over" : ""
+            }`}
+            {...makeDragHandlers("voices")}
+          >
+            {/* Voice Models and Speech Engines */}
+            <section className="m3-card">
+              <div className="card-header-row">
+                <div>
+                  <h2 className="section-heading">{copy.models.voicesTitle}</h2>
+                  <p className="section-caption">
+                    {copy.models.voicesSubtitle}
+                  </p>
+                </div>
+                <div className="chips-row">
+                  <button type="button" className="m3-btn" onClick={onToggleTts}>
+                    <span key={String(ttsEnabled)} className="icon-swap">
+                      {ttsEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
+                    </span>
+                    <TextSwap text={ttsEnabled ? copy.studio.ttsOn : copy.studio.ttsMuted} />
+                  </button>
+                  <button type="button" className="m3-btn" onClick={onToggleHalfDuplex}>
+                    <TextSwap
+                      text={halfDuplexGuard ? copy.studio.echoGuardOn : copy.studio.fullDuplex}
+                    />
+                  </button>
+                  {renderSectionOrderButtons("voices")}
+                </div>
+              </div>
 
         <div className="voice-models-grid">
           {LANG_OPTIONS.map((lang) => {
@@ -1261,6 +1389,9 @@ export function ModelsView({
           </span>
         </div>
       </section>
+          </div>
+        );
+      })}
     </div>
   );
 }

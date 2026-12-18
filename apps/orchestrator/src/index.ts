@@ -31,6 +31,7 @@ import {
 } from "./storage/local-store.js";
 import { VoiceSessionOrchestrator } from "./session/voice-session-orchestrator.js";
 import { VoiceTransportManager } from "./transport/transport-manager.js";
+import { VoiceActivityDetector } from "./vad/silero-vad.js";
 
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -238,6 +239,12 @@ async function main(): Promise<void> {
     firstTokenTimeoutMs: config.llmFirstTokenTimeoutMs,
   });
   const tts = new DualTtsEngine(config.ttsVoices, config.ttsNumThreads);
+  const vadProbe = new VoiceActivityDetector(
+    config.vadModelPath,
+    config.vadThreshold,
+    config.vadTrailSilenceMs
+  );
+  const vadOnnxReady = vadProbe.usingSileroOnnx;
   void llm.refreshHealth();
 
   const envMemoryKeys: Partial<Record<MemoryEngineId, string>> = {
@@ -387,6 +394,7 @@ async function main(): Promise<void> {
     return {
       ok: true,
       services: {
+        vad: vadOnnxReady,
         mcp: mcp.isConnected,
         nllb: nmt.isReady,
         nllbError: nmt.lastError,
@@ -1000,6 +1008,9 @@ async function main(): Promise<void> {
     const body = IngestKnowledgeBodySchema.parse(request.body);
     try {
       const result = await mcp.ingestKnowledge(body);
+      if (!result) {
+        throw new Error("Knowledge server did not confirm indexing result.");
+      }
       reply.code(201);
       return result;
     } catch (err) {

@@ -141,9 +141,29 @@ export class MultilingualEmbeddingEngine implements EmbeddingProvider {
     if (!this.extractor) {
       return texts.map((t) => computeDeterministicFallbackEmbedding(t));
     }
+    const BATCH_SIZE = 16;
     const results: number[][] = [];
-    for (const t of texts) {
-      results.push(await this.embed(t));
+    for (let i = 0; i < texts.length; i += BATCH_SIZE) {
+      const slice = texts.slice(i, i + BATCH_SIZE).map((t) => t.trim() || " ");
+      try {
+        const out = await this.extractor(slice, {
+          pooling: "cls",
+          normalize: true,
+        });
+        if (out.data && out.data.length >= slice.length * BGE_M3_DIMENSIONS) {
+          for (let j = 0; j < slice.length; j++) {
+            const startIdx = j * BGE_M3_DIMENSIONS;
+            const vec = Array.from(out.data.slice(startIdx, startIdx + BGE_M3_DIMENSIONS));
+            results.push(vec);
+          }
+          continue;
+        }
+      } catch {
+        // Fallback to single-item inference if batch slice fails
+      }
+      for (const t of slice) {
+        results.push(await this.embed(t));
+      }
     }
     return results;
   }

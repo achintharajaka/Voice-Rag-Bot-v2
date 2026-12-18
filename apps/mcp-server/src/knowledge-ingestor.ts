@@ -190,9 +190,13 @@ export async function parseKnowledgeInput(params: {
     const parser = new PDFParse({ data: new Uint8Array(params.buffer) });
     try {
       const result = await parser.getText();
+      // Strip pdf-parse page footer markers ("-- 1 of N --") so scanned/blank PDFs produce 0 chunks
+      const cleanedPdfText = result.text
+        .replace(/^[ \t]*--\s+\d+\s+of\s+\d+\s+--[ \t]*$/gm, "")
+        .trim();
       return {
         sourceType,
-        chunks: chunkText(result.text),
+        chunks: chunkText(cleanedPdfText),
         glossaryCandidates,
       };
     } finally {

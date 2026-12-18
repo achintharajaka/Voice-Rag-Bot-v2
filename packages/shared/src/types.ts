@@ -432,4 +432,8 @@ export interface UserPreferences {
   autoLearnEnabled?: boolean;
   memoryEngine?: MemoryEngineId;
   uiLanguage?: UiLanguage;
+  homeSectionOrder?: string[];
+  homeStackLayout?: boolean;
+  diagnosticsMinimized?: boolean;
+  modelsSectionOrder?: string[];
 }
