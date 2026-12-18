@@ -3,6 +3,7 @@ import {
   BookOpen,
   BookmarkPlus,
   Database,
+  FileArchive,
   GripVertical,
   Lock,
   Mic,
@@ -12,6 +13,7 @@ import {
 } from "lucide-react";
 import {
   MEMORY_ENGINE_CATALOG,
+  type BackupRestoreMode,
   type DialectHint,
   type DomainMode,
   type GlossaryRecord,
@@ -21,9 +23,15 @@ import {
   type MemoryRecord,
   type UiLanguage,
   type UserRole,
+  type VoiceRagBackupBundle,
 } from "@voice-rag/shared";
 import { formatByteSize, type UploadProgressState } from "../lib/ui-types.js";
 import { getCopy } from "../lib/i18n.js";
+import {
+  BackupRestorePanel,
+  type BackupExportActionResult,
+  type BackupImportActionResult,
+} from "./BackupRestorePanel.js";
 import {
   ClearableInput,
   ExpandablePanel,
@@ -33,7 +41,7 @@ import {
 } from "./MotionPrimitives.js";
 
 type MemoryFilter = "all" | "docs" | "sheets" | "schemas" | "memories" | "glossaries";
-type DrawerPanel = "none" | "ingest" | "memory" | "glossary";
+type DrawerPanel = "none" | "ingest" | "memory" | "glossary" | "backup";
 
 interface MemoryViewProps {
   uiLang: UiLanguage;
@@ -45,9 +53,24 @@ interface MemoryViewProps {
   memories: MemoryRecord[];
   glossaries: GlossaryRecord[];
   turnCount: number;
+  sessionCount: number;
   ingesting: boolean;
   uploadProgress?: UploadProgressState | null;
   onRefresh: () => Promise<void>;
+  onExportBackup: (opts: {
+    includeSecrets: boolean;
+    passphrase?: string;
+  }) => Promise<BackupExportActionResult>;
+  onImportBackup: (
+    opts: {
+      bundle: VoiceRagBackupBundle;
+      mode: BackupRestoreMode;
+      passphrase?: string;
+      restoreSettings: boolean;
+      restoreMemory: boolean;
+    },
+    onProgress?: (percent: number, phase: "uploading" | "restoring") => void
+  ) => Promise<BackupImportActionResult>;
   onFilesSelected: (files: FileList | null) => Promise<void>;
   onIngestPastedText: (title: string, content: string) => Promise<boolean>;
   onDeleteKnowledge: (sourceId: string) => Promise<void>;
@@ -88,9 +111,12 @@ export function MemoryView({
   memories,
   glossaries,
   turnCount,
+  sessionCount,
   ingesting,
   uploadProgress = null,
   onRefresh,
+  onExportBackup,
+  onImportBackup,
   onFilesSelected,
   onIngestPastedText,
   onDeleteKnowledge,
@@ -479,6 +505,13 @@ export function MemoryView({
                 )}
               </>
             )}
+            <button
+              type="button"
+              className={`m3-btn ${openPanel === "backup" ? "filled" : "tonal"}`}
+              onClick={() => setOpenPanel((p) => (p === "backup" ? "none" : "backup"))}
+            >
+              <FileArchive size={14} /> {copy.backup.btnLabel}
+            </button>
           </div>
         </div>
 
@@ -792,6 +825,18 @@ export function MemoryView({
               </button>
             </div>
           </form>
+        </ExpandablePanel>
+
+        <ExpandablePanel open={openPanel === "backup"}>
+          <BackupRestorePanel
+            uiLang={uiLang}
+            userRole={userRole}
+            docCount={knowledgeDocs.length}
+            memoryCount={memories.length}
+            sessionCount={sessionCount}
+            onExportBackup={onExportBackup}
+            onImportBackup={onImportBackup}
+          />
         </ExpandablePanel>
 
         <ClearableInput

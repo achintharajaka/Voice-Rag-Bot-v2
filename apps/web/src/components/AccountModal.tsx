@@ -9,8 +9,18 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { AuthUser, UiLanguage } from "@voice-rag/shared";
+import type {
+  AuthUser,
+  BackupRestoreMode,
+  UiLanguage,
+  VoiceRagBackupBundle,
+} from "@voice-rag/shared";
 import { getCopy } from "../lib/i18n";
+import {
+  BackupRestorePanel,
+  type BackupExportActionResult,
+  type BackupImportActionResult,
+} from "./BackupRestorePanel.js";
 import { AnimatedCheckbox, SuccessCheck } from "./MotionPrimitives.js";
 
 interface AccountModalProps {
@@ -22,6 +32,20 @@ interface AccountModalProps {
   sessionCount: number;
   docCount: number;
   memoryCount: number;
+  onExportBackup: (opts: {
+    includeSecrets: boolean;
+    passphrase?: string;
+  }) => Promise<BackupExportActionResult>;
+  onImportBackup: (
+    opts: {
+      bundle: VoiceRagBackupBundle;
+      mode: BackupRestoreMode;
+      passphrase?: string;
+      restoreSettings: boolean;
+      restoreMemory: boolean;
+    },
+    onProgress?: (percent: number, phase: "uploading" | "restoring") => void
+  ) => Promise<BackupImportActionResult>;
   onClose: () => void;
   onUpdateEmail: (
     newEmail: string,
@@ -44,6 +68,8 @@ export function AccountModal({
   sessionCount,
   docCount,
   memoryCount,
+  onExportBackup,
+  onImportBackup,
   onClose,
   onUpdateEmail,
   onChangePassword,
@@ -279,6 +305,17 @@ export function AccountModal({
             </button>
           </div>
         </form>
+
+        {/* Export & Import Backup (Whole Memory + Settings in One File) */}
+        <BackupRestorePanel
+          uiLang={uiLang}
+          userRole={user.role}
+          docCount={docCount}
+          memoryCount={memoryCount}
+          sessionCount={sessionCount}
+          onExportBackup={onExportBackup}
+          onImportBackup={onImportBackup}
+        />
 
         {/* Self-Updating Local Storage & Clear All Data */}
         <div className="m3-section-block">

@@ -532,4 +532,142 @@ describe("OpenViking LanceDB Context Store, Multi-Format Knowledge & Memory", ()
       await store.close();
     }
   });
+
+  it("exports full LanceDB + Hindsight + Supermemory state and restores in replace & merge modes via MCP tools", async () => {
+    const store = await makeTempStore();
+    const mcpServer = createOpenVikingMcpServer(store);
+    const client = new Client({ name: "backup-test-client", version: "2.1.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+    await Promise.all([
+      mcpServer.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+
+    try {
+      await store.ingestKnowledge({
+        sourceName: "ward-protocol.txt",
+        textContent: "Cardiac ward telemetry calibration protocol applies every 6 hours.",
+      });
+      await store.saveMemory({
+        sessionId: "sess-bak-1",
+        title: "Language pref",
+        content: "My name is Saman and I speak Sinhala.",
+        tags: ["preference"],
+        lang: "sin_Sinh",
+      });
+      await store.upsertGlossaryEntry({
+        id: "custom_bak_1",
+        domain: "medical",
+        dialect: "standard",
+        sinhala_term: "වෛද්‍ය වාර්තාව",
+        tamil_standard: "மருத்துவ அறிக்கை",
+        tamil_dialect: "",
+        english_alias: "medical report",
+        context_note: "Hospital discharge summary",
+      });
+      await store.appendSessionTurn({
+        session_id: "sess-bak-1",
+        turn_id: "turn_bak_1",
+        src_lang: "eng_Latn",
+        tgt_lang: "sin_Sinh",
+        raw_asr_text: "Need medical report",
+        refined_target_text: "වෛද්‍ය වාර්තාව අවශ්‍යයි",
+        applied_glossary_ids: ["custom_bak_1"],
+      });
+
+      // 1. Export via MCP tool
+      const exportRes = await client.callTool({
+        name: "export_backup_bundle",
+        arguments: { scope: "system" },
+      });
+      const exported = JSON.parse((exportRes.content as { text: string }[])[0]!.text);
+      expect(exported.documents.length).toBeGreaterThanOrEqual(1);
+      expect(exported.memories.length).toBe(1);
+      expect(exported.customGlossaries.some((g: { id: string }) => g.id === "custom_bak_1")).toBe(
+        true
+      );
+      expect(exported.mcpSessionTurns.length).toBe(1);
+      expect(exported.hindsightUnits.length).toBeGreaterThanOrEqual(1);
+      expect(exported.supermemoryProfiles.length).toBeGreaterThanOrEqual(1);
+
+      // 2. Purge DB completely
+      await store.purgeAllData();
+      expect(await store.listKnowledgeSources()).toHaveLength(0);
+      expect(await store.listMemories()).toHaveLength(0);
+
+      // Drop vectors on first document chunk to verify automatic re-embedding fallback
+      if (exported.documents[0]) {
+        delete exported.documents[0].vector;
+      }
+
+      // 3. Replace restore via MCP tool
+      const importRes = await client.callTool({
+        name: "import_backup_bundle",
+        arguments: {
+          mode: "replace",
+          scope: "system",
+          restore_settings: true,
+          restore_memory: true,
+          documents: exported.documents,
+          memories: exported.memories,
+          custom_glossaries: exported.customGlossaries,
+          mcp_session_turns: exported.mcpSessionTurns,
+          memory_engine_config: exported.memoryEngineConfig,
+          hindsight_units: exported.hindsightUnits,
+          hindsight_observations: exported.hindsightObservations,
+          supermemory_profiles: exported.supermemoryProfiles,
+          supermemory_edges: exported.supermemoryEdges,
+        },
+      });
+      const restoredStats = JSON.parse((importRes.content as { text: string }[])[0]!.text);
+      expect(restoredStats.documentsRestored).toBe(1);
+      expect(restoredStats.memoriesRestored).toBe(1);
+      expect(restoredStats.glossariesRestored).toBe(1);
+      expect(restoredStats.mcpTurnsRestored).toBe(1);
+
+      expect(await store.listKnowledgeSources()).toHaveLength(1);
+      expect(await store.listMemories()).toHaveLength(1);
+      expect((await store.listGlossaries()).some((g) => g.id === "custom_bak_1")).toBe(true);
+      expect(await store.getSessionTurns("sess-bak-1")).toHaveLength(1);
+
+      // 4. Add a new local memory, then Merge-import an extra memory without losing existing items
+      await store.saveMemory({
+        sessionId: "sess-bak-1",
+        title: "Keep existing",
+        content: "Existing item should remain during merge.",
+        tags: ["local"],
+      });
+
+      await client.callTool({
+        name: "import_backup_bundle",
+        arguments: {
+          mode: "merge",
+          scope: "system",
+          restore_settings: false,
+          restore_memory: true,
+          memories: [
+            {
+              memory_id: "mem_merged_extra",
+              session_id: "sess-bak-1",
+              uri: "viking://memories/mem_merged_extra",
+              title: "Merged note",
+              content: "Added during merge restore without losing existing notes.",
+              tags: ["merged"],
+              lang: "eng_Latn",
+              timestamp: Date.now(),
+            },
+          ],
+        },
+      });
+
+      const mergedMems = await store.listMemories();
+      expect(mergedMems).toHaveLength(3);
+      expect(mergedMems.some((m) => m.memory_id === "mem_merged_extra")).toBe(true);
+    } finally {
+      await client.close();
+      await mcpServer.close();
+      await store.close();
+    }
+  });
 });

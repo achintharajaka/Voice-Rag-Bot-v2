@@ -1,5 +1,6 @@
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
+  BackupRestoreModeSchema,
   DialectHintSchema,
   DomainModeSchema,
   InteractionModeSchema,
@@ -9,7 +10,16 @@ import {
   buildGlossaryUri,
   buildMemoryUri,
   buildSessionTurnsUri,
+  type BackupDocumentChunkRecord,
+  type BackupHindsightObservationRecord,
+  type BackupHindsightUnitRecord,
+  type BackupMemoryEngineSettingsSnapshot,
+  type BackupMemoryItem,
+  type BackupSupermemoryEdgeRecord,
+  type BackupSupermemoryProfileRecord,
   type DomainMode,
+  type GlossaryRecord,
+  type SessionTurnRecord,
 } from "@voice-rag/shared";
 import { z } from "zod";
 import type { OpenVikingStore } from "./openviking-store.js";
@@ -365,6 +375,79 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
         apiKey,
         namespace
       );
+      return { content: [{ type: "text", text: JSON.stringify(res) }] };
+    }
+  );
+
+  // 17b. export_backup_bundle
+  server.registerTool(
+    "export_backup_bundle",
+    {
+      title: "Export Knowledge, Memories & Engine State",
+      description:
+        "Exports OpenViking LanceDB tables, Hindsight units, Supermemory profiles, and engine config as JSON.",
+      inputSchema: {
+        scope: z.enum(["system", "user"]).optional().default("system"),
+        allowed_memory_ids: z.array(z.string()).optional(),
+        allowed_session_ids: z.array(z.string()).optional(),
+      },
+    },
+    async ({ scope, allowed_memory_ids, allowed_session_ids }) => {
+      const data = await store.exportBackupData({
+        scope,
+        allowedMemoryIds: allowed_memory_ids,
+        allowedSessionIds: allowed_session_ids,
+      });
+      return { content: [{ type: "text", text: JSON.stringify(data) }] };
+    }
+  );
+
+  // 17c. import_backup_bundle
+  server.registerTool(
+    "import_backup_bundle",
+    {
+      title: "Import Knowledge, Memories & Engine State",
+      description:
+        "Restores OpenViking LanceDB tables, Hindsight units, Supermemory profiles, and engine config in replace or merge mode.",
+      inputSchema: {
+        mode: BackupRestoreModeSchema.optional().default("replace"),
+        scope: z.enum(["system", "user"]).optional().default("system"),
+        restore_settings: z.boolean().optional().default(true),
+        restore_memory: z.boolean().optional().default(true),
+        existing_owned_memory_ids: z.array(z.string()).optional(),
+        existing_owned_session_ids: z.array(z.string()).optional(),
+        documents: z.array(z.record(z.string(), z.unknown())).optional(),
+        memories: z.array(z.record(z.string(), z.unknown())).optional(),
+        custom_glossaries: z.array(z.record(z.string(), z.unknown())).optional(),
+        mcp_session_turns: z.array(z.record(z.string(), z.unknown())).optional(),
+        memory_engine_config: z.record(z.string(), z.unknown()).nullable().optional(),
+        hindsight_units: z.array(z.record(z.string(), z.unknown())).optional(),
+        hindsight_observations: z.array(z.record(z.string(), z.unknown())).optional(),
+        supermemory_profiles: z.array(z.record(z.string(), z.unknown())).optional(),
+        supermemory_edges: z.array(z.record(z.string(), z.unknown())).optional(),
+      },
+    },
+    async (args) => {
+      const res = await store.importBackupData({
+        mode: args.mode,
+        scope: args.scope,
+        restoreSettings: args.restore_settings,
+        restoreMemory: args.restore_memory,
+        existingOwnedMemoryIds: args.existing_owned_memory_ids,
+        existingOwnedSessionIds: args.existing_owned_session_ids,
+        documents: args.documents as unknown as BackupDocumentChunkRecord[] | undefined,
+        memories: args.memories as unknown as BackupMemoryItem[] | undefined,
+        customGlossaries: args.custom_glossaries as unknown as GlossaryRecord[] | undefined,
+        mcpSessionTurns: args.mcp_session_turns as unknown as SessionTurnRecord[] | undefined,
+        memoryEngineConfig:
+          args.memory_engine_config as unknown as BackupMemoryEngineSettingsSnapshot | null | undefined,
+        hindsightUnits: args.hindsight_units as unknown as BackupHindsightUnitRecord[] | undefined,
+        hindsightObservations:
+          args.hindsight_observations as unknown as BackupHindsightObservationRecord[] | undefined,
+        supermemoryProfiles:
+          args.supermemory_profiles as unknown as BackupSupermemoryProfileRecord[] | undefined,
+        supermemoryEdges: args.supermemory_edges as unknown as BackupSupermemoryEdgeRecord[] | undefined,
+      });
       return { content: [{ type: "text", text: JSON.stringify(res) }] };
     }
   );

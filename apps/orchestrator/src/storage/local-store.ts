@@ -6,6 +6,9 @@ import type {
   AiProviderId,
   AuthProviderKind,
   AuthUser,
+  BackupMemoryEngineSettingsSnapshot,
+  BackupRestoreMode,
+  BackupSecretsPayload,
   ConversationSessionSummary,
   GlossaryMatchSummary,
   InteractionMode,
@@ -1579,6 +1582,424 @@ export class LocalPersistenceStore {
     };
 
     return { runtime, pub };
+  }
+
+  // =========================================================================
+  // Unified Backup Export & Restore (Settings + Encrypted Secrets + History)
+  // =========================================================================
+  exportBackupData(params: {
+    user: AuthUser;
+    transportDefaults: VoiceTransportRuntimeConfig;
+  }): {
+    preferences: UserPreferences;
+    sessions: ConversationSessionSummary[];
+    turns: SavedConversationTurn[];
+    ownedMemoryIds: string[];
+    ownedSessionIds: string[];
+    memorySortOrders: Record<string, number>;
+    activeAiConfig: {
+      provider: AiProviderId;
+      model: string;
+      baseUrl?: string;
+      temperature?: number;
+    } | null;
+    providerConfigs?: Partial<
+      Record<AiProviderId, { baseUrl?: string; model?: string; hasKey?: boolean }>
+    >;
+    memoryEngineConfig: MemoryEngineRuntimeConfig | null;
+    memoryEngineNamespaces?: Partial<Record<MemoryEngineId, string>>;
+    voiceTransportConfig?: Omit<
+      VoiceTransportRuntimeConfig,
+      "livekitApiSecret" | "pbxSipPassword" | "asteriskAriPassword" | "freeswitchEslPassword"
+    >;
+    secretsPayload?: BackupSecretsPayload;
+  } {
+    const preferences = this.getUserPreferences(params.user.id);
+
+    const sessionRows = this.db
+      .prepare(
+        `SELECT s.session_id, s.title, s.src_lang, s.tgt_lang, s.created_at, s.updated_at,
+                COUNT(t.turn_id) AS turn_count
+         FROM conversation_sessions s
+         LEFT JOIN conversation_turns t ON t.session_id = s.session_id
+         WHERE s.user_id = ?
+         GROUP BY s.session_id
+         ORDER BY s.updated_at DESC`
+      )
+      .all(params.user.id) as unknown as SessionSummaryRow[];
+
+    const sessions: ConversationSessionSummary[] = sessionRows.map((r) => ({
+      sessionId: r.session_id,
+      title: r.title,
+      turnCount: Number(r.turn_count ?? 0),
+      srcLang: r.src_lang,
+      tgtLang: r.tgt_lang,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+
+    const turnRows = this.db
+      .prepare(
+        `SELECT * FROM conversation_turns
+         WHERE user_id = ?
+         ORDER BY timestamp ASC`
+      )
+      .all(params.user.id) as unknown as SavedTurnRow[];
+
+    const turns: SavedConversationTurn[] = turnRows.map((r) => ({
+      turnId: r.turn_id,
+      sessionId: r.session_id,
+      userId: r.user_id,
+      srcLang: r.src_lang,
+      tgtLang: r.tgt_lang,
+      sourceText: r.source_text,
+      confidence: r.confidence,
+      targetText: r.target_text,
+      baselineDraft: r.baseline_draft ?? undefined,
+      interactionMode:
+        r.interaction_mode === "conversation" || r.interaction_mode === "translate"
+          ? r.interaction_mode
+          : undefined,
+      appliedGlossaries: safeJsonParse<GlossaryMatchSummary[]>(r.applied_glossaries_json, []),
+      appliedKnowledge: safeJsonParse<KnowledgeChunkMatch[]>(r.applied_knowledge_json, []),
+      appliedMemories: safeJsonParse<MemoryRecord[]>(r.applied_memories_json, []),
+      metrics: safeJsonParse<LatencyMetrics | undefined>(r.metrics_json, undefined),
+      timestamp: r.timestamp,
+    }));
+
+    const ownedMemoryIds = this.listOwnedMemoryIds(params.user.id);
+    const ownedSessionIds = sessions.map((s) => s.sessionId);
+
+    const aclRows = (
+      params.user.role === "superadmin"
+        ? this.db.prepare("SELECT memory_id, sort_order FROM memory_acl").all()
+        : this.db
+            .prepare("SELECT memory_id, sort_order FROM memory_acl WHERE user_id = ?")
+            .all(params.user.id)
+    ) as { memory_id: string; sort_order: number }[];
+
+    const memorySortOrders: Record<string, number> = {};
+    for (const row of aclRows) {
+      memorySortOrders[row.memory_id] = row.sort_order;
+    }
+
+    if (params.user.role !== "superadmin") {
+      return {
+        preferences,
+        sessions,
+        turns,
+        ownedMemoryIds,
+        ownedSessionIds,
+        memorySortOrders,
+        activeAiConfig: null,
+        memoryEngineConfig: null,
+      };
+    }
+
+    const activeAiConfig = this.getActiveAiConfig();
+    const hints = this.getPublicProviderHints();
+    const providerConfigs: Partial<
+      Record<AiProviderId, { baseUrl?: string; model?: string; hasKey?: boolean }>
+    > = {};
+    for (const [prov, h] of Object.entries(hints)) {
+      if (h) {
+        providerConfigs[prov as AiProviderId] = {
+          baseUrl: h.baseUrl,
+          model: h.model,
+          hasKey: h.hasKey,
+        };
+      }
+    }
+
+    const memoryEngineConfig = this.getMemoryEngineConfig();
+    const memCredRows = this.db
+      .prepare("SELECT engine, namespace FROM memory_engine_credentials")
+      .all() as { engine: MemoryEngineId; namespace: string }[];
+    const memoryEngineNamespaces: Partial<Record<MemoryEngineId, string>> = {};
+    for (const row of memCredRows) {
+      memoryEngineNamespaces[row.engine] = row.namespace;
+    }
+
+    const { runtime: vtRuntime } = this.getVoiceTransportConfig(params.transportDefaults);
+    const {
+      livekitApiSecret,
+      pbxSipPassword,
+      asteriskAriPassword,
+      freeswitchEslPassword,
+      ...voiceTransportPublicSettings
+    } = vtRuntime;
+
+    const voiceTransportSecrets: BackupSecretsPayload["voiceTransportSecrets"] = {};
+    if (livekitApiSecret) voiceTransportSecrets.livekitApiSecret = livekitApiSecret;
+    if (pbxSipPassword) voiceTransportSecrets.pbxSipPassword = pbxSipPassword;
+    if (asteriskAriPassword) voiceTransportSecrets.asteriskAriPassword = asteriskAriPassword;
+    if (freeswitchEslPassword) voiceTransportSecrets.freeswitchEslPassword = freeswitchEslPassword;
+
+    return {
+      preferences,
+      sessions,
+      turns,
+      ownedMemoryIds,
+      ownedSessionIds,
+      memorySortOrders,
+      activeAiConfig,
+      providerConfigs,
+      memoryEngineConfig,
+      memoryEngineNamespaces,
+      voiceTransportConfig: voiceTransportPublicSettings,
+      secretsPayload: {
+        providerKeys: this.getDecryptedProviderKeys(),
+        memoryEngineKeys: this.getDecryptedMemoryEngineKeys(),
+        voiceTransportSecrets,
+      },
+    };
+  }
+
+  importBackupData(params: {
+    user: AuthUser;
+    mode: BackupRestoreMode;
+    scope: "system" | "user";
+    restoreSettings: boolean;
+    restoreMemory: boolean;
+    preferences?: UserPreferences;
+    activeAiConfig?: {
+      provider: AiProviderId;
+      model: string;
+      baseUrl?: string;
+      temperature?: number;
+    } | null;
+    providerConfigs?: Partial<
+      Record<AiProviderId, { baseUrl?: string; model?: string; hasKey?: boolean }>
+    >;
+    memoryEngineConfig?: BackupMemoryEngineSettingsSnapshot | null;
+    memoryEngineNamespaces?: Partial<Record<MemoryEngineId, string>>;
+    voiceTransportConfig?: Partial<VoiceTransportRuntimeConfig> | null;
+    decryptedSecrets?: BackupSecretsPayload | null;
+    sessions?: ConversationSessionSummary[];
+    turns?: SavedConversationTurn[];
+    restoredMemories?: { memory_id: string; sort_order?: number }[];
+    transportDefaults: VoiceTransportRuntimeConfig;
+  }): {
+    existingOwnedMemoryIds: string[];
+    existingOwnedSessionIds: string[];
+    preferencesUpdated: boolean;
+    aiSettingsRestored: boolean;
+    memoryEngineRestored: boolean;
+    voiceTransportRestored: boolean;
+    sessionsRestored: number;
+    turnsRestored: number;
+    voiceTransportRuntime?: VoiceTransportRuntimeConfig;
+  } {
+    const existingOwnedMemoryIds = this.listOwnedMemoryIds(params.user.id);
+    const existingOwnedSessionIds = (
+      this.db
+        .prepare("SELECT session_id FROM conversation_sessions WHERE user_id = ?")
+        .all(params.user.id) as { session_id: string }[]
+    ).map((r) => r.session_id);
+
+    const isSuperadmin = params.user.role === "superadmin";
+    let preferencesUpdated = false;
+    let aiSettingsRestored = false;
+    let memoryEngineRestored = false;
+    let voiceTransportRestored = false;
+    let sessionsRestored = 0;
+    let turnsRestored = 0;
+    let voiceTransportRuntime: VoiceTransportRuntimeConfig | undefined;
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (params.restoreSettings && params.preferences) {
+        if (params.mode === "replace") {
+          this.db
+            .prepare(
+              "INSERT OR REPLACE INTO user_preferences (user_id, preferences_json, updated_at) VALUES (?, ?, ?)"
+            )
+            .run(params.user.id, JSON.stringify(params.preferences), Date.now());
+        } else {
+          this.saveUserPreferences(params.user.id, params.preferences);
+        }
+        preferencesUpdated = true;
+      }
+
+      if (params.restoreSettings && isSuperadmin) {
+        const provKeys = params.decryptedSecrets?.providerKeys ?? {};
+        const provEntries = new Set<AiProviderId>([
+          ...(Object.keys(params.providerConfigs ?? {}) as AiProviderId[]),
+          ...(Object.keys(provKeys) as AiProviderId[]),
+        ]);
+        for (const prov of provEntries) {
+          const cfg = params.providerConfigs?.[prov];
+          const secretKey = provKeys[prov];
+          if (cfg || secretKey) {
+            this.saveProviderCredential({
+              provider: prov,
+              apiKey: secretKey,
+              baseUrl: cfg?.baseUrl,
+              model: cfg?.model,
+            });
+            aiSettingsRestored = true;
+          }
+        }
+        if (params.activeAiConfig?.provider && params.activeAiConfig?.model) {
+          this.saveActiveAiConfig(params.activeAiConfig);
+          aiSettingsRestored = true;
+        }
+
+        const memKeys = params.decryptedSecrets?.memoryEngineKeys ?? {};
+        const memEngines = new Set<MemoryEngineId>([
+          ...(Object.keys(params.memoryEngineNamespaces ?? {}) as MemoryEngineId[]),
+          ...(Object.keys(memKeys) as MemoryEngineId[]),
+        ]);
+        for (const eng of memEngines) {
+          const ns = params.memoryEngineNamespaces?.[eng];
+          const secretKey = memKeys[eng];
+          if (ns !== undefined || secretKey) {
+            this.saveMemoryEngineCredential({
+              engine: eng,
+              apiKey: secretKey,
+              namespace: ns,
+            });
+            memoryEngineRestored = true;
+          }
+        }
+        if (params.memoryEngineConfig) {
+          this.saveMemoryEngineConfig({
+            engine: params.memoryEngineConfig.engine,
+            mode: params.memoryEngineConfig.mode,
+            externalUrl:
+              params.memoryEngineConfig.externalUrls?.[params.memoryEngineConfig.engine],
+            namespace: params.memoryEngineConfig.namespace,
+          });
+          memoryEngineRestored = true;
+        }
+
+        if (params.voiceTransportConfig || params.decryptedSecrets?.voiceTransportSecrets) {
+          const vtSaved = this.saveVoiceTransportConfig(
+            {
+              ...(params.voiceTransportConfig ?? {}),
+              ...(params.decryptedSecrets?.voiceTransportSecrets ?? {}),
+            },
+            params.transportDefaults
+          );
+          voiceTransportRuntime = vtSaved.runtime;
+          voiceTransportRestored = true;
+        }
+      }
+
+      if (params.restoreMemory) {
+        if (params.mode === "replace") {
+          this.db.prepare("DELETE FROM conversation_turns WHERE user_id = ?").run(params.user.id);
+          this.db
+            .prepare("DELETE FROM conversation_sessions WHERE user_id = ?")
+            .run(params.user.id);
+          if (isSuperadmin && params.scope === "system") {
+            this.db.prepare("DELETE FROM memory_acl").run();
+          } else {
+            this.db.prepare("DELETE FROM memory_acl WHERE user_id = ?").run(params.user.id);
+          }
+        }
+
+        const upsertSession = this.db.prepare(
+          `INSERT OR REPLACE INTO conversation_sessions
+           (session_id, user_id, title, src_lang, tgt_lang, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        );
+        const insertedSessions = new Set<string>();
+        for (const s of params.sessions ?? []) {
+          if (!s.sessionId) continue;
+          upsertSession.run(
+            s.sessionId,
+            params.user.id,
+            String(s.title || "Voice Conversation").slice(0, 120),
+            s.srcLang,
+            s.tgtLang,
+            Number(s.createdAt) || Date.now(),
+            Number(s.updatedAt) || Date.now()
+          );
+          insertedSessions.add(s.sessionId);
+          sessionsRestored++;
+        }
+
+        const upsertTurn = this.db.prepare(
+          `INSERT OR REPLACE INTO conversation_turns (
+            turn_id, session_id, user_id, src_lang, tgt_lang, source_text, confidence,
+            target_text, baseline_draft, interaction_mode, applied_glossaries_json,
+            applied_knowledge_json, applied_memories_json, metrics_json, timestamp
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+        for (const t of params.turns ?? []) {
+          if (!t.turnId || !t.sessionId) continue;
+          if (!insertedSessions.has(t.sessionId)) {
+            const exists = this.db
+              .prepare("SELECT session_id FROM conversation_sessions WHERE session_id = ?")
+              .get(t.sessionId) as { session_id: string } | undefined;
+            if (!exists) {
+              upsertSession.run(
+                t.sessionId,
+                params.user.id,
+                String(t.sourceText || "Voice Conversation").slice(0, 64),
+                t.srcLang,
+                t.tgtLang,
+                Number(t.timestamp) || Date.now(),
+                Number(t.timestamp) || Date.now()
+              );
+              sessionsRestored++;
+            }
+            insertedSessions.add(t.sessionId);
+          }
+          upsertTurn.run(
+            t.turnId,
+            t.sessionId,
+            params.user.id,
+            t.srcLang,
+            t.tgtLang,
+            String(t.sourceText ?? ""),
+            Number(t.confidence) || 1,
+            String(t.targetText ?? ""),
+            t.baselineDraft ?? null,
+            t.interactionMode ?? "translate",
+            JSON.stringify(t.appliedGlossaries ?? []),
+            JSON.stringify(t.appliedKnowledge ?? []),
+            JSON.stringify(t.appliedMemories ?? []),
+            t.metrics ? JSON.stringify(t.metrics) : null,
+            Number(t.timestamp) || Date.now()
+          );
+          turnsRestored++;
+        }
+
+        const upsertAcl = this.db.prepare(
+          `INSERT OR REPLACE INTO memory_acl (memory_id, user_id, sort_order, created_at)
+           VALUES (?, ?, ?, ?)`
+        );
+        const restoredMems = params.restoredMemories ?? [];
+        restoredMems.forEach((m, idx) => {
+          if (!m.memory_id) return;
+          upsertAcl.run(
+            m.memory_id,
+            params.user.id,
+            typeof m.sort_order === "number" ? m.sort_order : idx + 1,
+            Date.now()
+          );
+        });
+      }
+
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+
+    return {
+      existingOwnedMemoryIds,
+      existingOwnedSessionIds,
+      preferencesUpdated,
+      aiSettingsRestored,
+      memoryEngineRestored,
+      voiceTransportRestored,
+      sessionsRestored,
+      turnsRestored,
+      voiceTransportRuntime,
+    };
   }
 
   close(): void {

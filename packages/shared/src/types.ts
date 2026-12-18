@@ -437,3 +437,175 @@ export interface UserPreferences {
   diagnosticsMinimized?: boolean;
   modelsSectionOrder?: string[];
 }
+
+export type BackupRestoreMode = "replace" | "merge";
+
+export interface BackupDocumentChunkRecord {
+  chunk_id: string;
+  source_id: string;
+  source_name: string;
+  source_type: KnowledgeSourceType;
+  uri: string;
+  chunk_index: number;
+  content: string;
+  created_at: number;
+  vector?: number[];
+}
+
+export interface BackupMemoryItem extends MemoryRecord {
+  vector?: number[];
+  sort_order?: number;
+}
+
+export interface BackupHindsightUnitRecord {
+  unit_id: string;
+  bank_id: string;
+  kind: "world" | "experience" | "opinion" | "observation";
+  content: string;
+  entities_json: string;
+  tags_json: string;
+  session_id: string;
+  source_ref: string;
+  event_time: number;
+  vector_json: string;
+}
+
+export interface BackupHindsightObservationRecord {
+  obs_id: string;
+  bank_id: string;
+  summary: string;
+  supporting_unit_ids_json: string;
+  updated_at: number;
+}
+
+export interface BackupSupermemoryProfileRecord {
+  fact_id: string;
+  namespace: string;
+  fact_key: string;
+  fact_value: string;
+  kind: "static" | "dynamic";
+  confidence: number;
+  active: number;
+  updated_at: number;
+}
+
+export interface BackupSupermemoryEdgeRecord {
+  edge_id: string;
+  namespace: string;
+  from_id: string;
+  to_id: string;
+  relation: string;
+  created_at: number;
+}
+
+export interface BackupSecretsPayload {
+  providerKeys?: Partial<Record<AiProviderId, string>>;
+  memoryEngineKeys?: Partial<Record<MemoryEngineId, string>>;
+  voiceTransportSecrets?: {
+    livekitApiSecret?: string;
+    pbxSipPassword?: string;
+    asteriskAriPassword?: string;
+    freeswitchEslPassword?: string;
+  };
+}
+
+export interface EncryptedSecretsEnvelope {
+  algorithm: "aes-256-gcm-scrypt";
+  salt: string;
+  iv: string;
+  authTag: string;
+  ciphertext: string;
+}
+
+export interface BackupMemoryEngineSettingsSnapshot {
+  engine: MemoryEngineId;
+  mode: MemoryEngineMode;
+  externalUrls?: Partial<Record<MemoryEngineId, string>>;
+  namespace?: string;
+}
+
+export interface VoiceRagBackupSummary {
+  preferencesIncluded: boolean;
+  hasEncryptedSecrets: boolean;
+  documentCount: number;
+  documentChunkCount: number;
+  memoryCount: number;
+  customGlossaryCount: number;
+  conversationSessionCount: number;
+  conversationTurnCount: number;
+  hindsightUnitCount: number;
+  supermemoryFactCount: number;
+}
+
+export interface VoiceRagBackupBundle {
+  format: "voicerag-backup";
+  version: 1;
+  exportedAt: number;
+  scope: "system" | "user";
+  exportedBy: {
+    email: string;
+    role: UserRole;
+  };
+  summary: VoiceRagBackupSummary;
+  settings: {
+    preferences: UserPreferences;
+    activeAiConfig?: {
+      provider: AiProviderId;
+      model: string;
+      baseUrl?: string;
+      temperature?: number;
+    } | null;
+    providerConfigs?: Partial<
+      Record<
+        AiProviderId,
+        {
+          baseUrl?: string;
+          model?: string;
+          hasKey?: boolean;
+        }
+      >
+    >;
+    memoryEngineConfig?: BackupMemoryEngineSettingsSnapshot | null;
+    memoryEngineNamespaces?: Partial<Record<MemoryEngineId, string>>;
+    voiceTransportConfig?: Omit<
+      VoiceTransportRuntimeConfig,
+      "livekitApiSecret" | "pbxSipPassword" | "asteriskAriPassword" | "freeswitchEslPassword"
+    > | null;
+    encryptedSecrets?: EncryptedSecretsEnvelope | null;
+  };
+  memory: {
+    documents: BackupDocumentChunkRecord[];
+    memories: BackupMemoryItem[];
+    customGlossaries: GlossaryRecord[];
+    conversations: {
+      sessions: ConversationSessionSummary[];
+      turns: SavedConversationTurn[];
+    };
+    mcpSessionTurns: SessionTurnRecord[];
+    hindsightUnits: BackupHindsightUnitRecord[];
+    hindsightObservations: BackupHindsightObservationRecord[];
+    supermemoryProfiles: BackupSupermemoryProfileRecord[];
+    supermemoryEdges: BackupSupermemoryEdgeRecord[];
+  };
+}
+
+export interface BackupImportResult {
+  ok: boolean;
+  mode: BackupRestoreMode;
+  scope: "system" | "user";
+  secretsRestored: boolean;
+  restored: {
+    preferencesUpdated: boolean;
+    aiSettingsRestored: boolean;
+    memoryEngineRestored: boolean;
+    voiceTransportRestored: boolean;
+    documentsRestored: number;
+    documentChunksRestored: number;
+    memoriesRestored: number;
+    glossariesRestored: number;
+    sessionsRestored: number;
+    turnsRestored: number;
+    hindsightUnitsRestored: number;
+    supermemoryFactsRestored: number;
+  };
+}

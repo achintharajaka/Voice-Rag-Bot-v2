@@ -163,4 +163,10 @@ describe("Web i18n, Guide Encyclopedia & Service Diagnostics", () => {
     expect(formatByteSize(2048)).toBe("2.0 KB");
     expect(formatByteSize(5 * 1024 * 1024)).toBe("5.00 MB");
   });
+
+  it("includes matching Backup & Restore localization keys in English, Sinhala, and Tamil", () => {
+    const enBackupKeys = Object.keys(I18N.en.backup).sort();
+    expect(Object.keys(I18N.si.backup).sort()).toEqual(enBackupKeys);
+    expect(Object.keys(I18N.ta.backup).sort()).toEqual(enBackupKeys);
+  });
 });

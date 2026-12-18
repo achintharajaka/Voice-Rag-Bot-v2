@@ -3,6 +3,12 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   MEMORY_ENGINE_CATALOG,
+  type BackupHindsightObservationRecord,
+  type BackupHindsightUnitRecord,
+  type BackupMemoryEngineSettingsSnapshot,
+  type BackupRestoreMode,
+  type BackupSupermemoryEdgeRecord,
+  type BackupSupermemoryProfileRecord,
   type HindsightUnitSummary,
   type LangCode,
   type MemoryEngineId,
@@ -1309,6 +1315,187 @@ export class MemoryEngineManager {
       DELETE FROM supermemory_profiles;
       DELETE FROM supermemory_edges;
     `);
+  }
+
+  exportBackupState(): {
+    config: BackupMemoryEngineSettingsSnapshot;
+    hindsightUnits: BackupHindsightUnitRecord[];
+    hindsightObservations: BackupHindsightObservationRecord[];
+    supermemoryProfiles: BackupSupermemoryProfileRecord[];
+    supermemoryEdges: BackupSupermemoryEdgeRecord[];
+  } {
+    const hindsightUnits = this.db
+      .prepare(
+        `SELECT unit_id, bank_id, kind, content, entities_json, tags_json, session_id, source_ref, event_time, vector_json
+         FROM hindsight_units`
+      )
+      .all() as unknown as BackupHindsightUnitRecord[];
+    const hindsightObservations = this.db
+      .prepare(
+        `SELECT obs_id, bank_id, summary, supporting_unit_ids_json, updated_at
+         FROM hindsight_observations`
+      )
+      .all() as unknown as BackupHindsightObservationRecord[];
+    const supermemoryProfiles = this.db
+      .prepare(
+        `SELECT fact_id, namespace, fact_key, fact_value, kind, confidence, active, updated_at
+         FROM supermemory_profiles`
+      )
+      .all() as unknown as BackupSupermemoryProfileRecord[];
+    const supermemoryEdges = this.db
+      .prepare(
+        `SELECT edge_id, namespace, from_id, to_id, relation, created_at
+         FROM supermemory_edges`
+      )
+      .all() as unknown as BackupSupermemoryEdgeRecord[];
+
+    return {
+      config: {
+        engine: this.activeEngine,
+        mode: this.mode,
+        externalUrls: { ...this.externalUrls },
+        namespace: this.namespace,
+      },
+      hindsightUnits,
+      hindsightObservations,
+      supermemoryProfiles,
+      supermemoryEdges,
+    };
+  }
+
+  restoreBackupState(params: {
+    mode: BackupRestoreMode;
+    restoreSettings: boolean;
+    restoreMemory: boolean;
+    config?: BackupMemoryEngineSettingsSnapshot | null;
+    hindsightUnits?: BackupHindsightUnitRecord[];
+    hindsightObservations?: BackupHindsightObservationRecord[];
+    supermemoryProfiles?: BackupSupermemoryProfileRecord[];
+    supermemoryEdges?: BackupSupermemoryEdgeRecord[];
+  }): { hindsightUnitsRestored: number; supermemoryFactsRestored: number } {
+    if (params.restoreSettings && params.config) {
+      this.activeEngine =
+        params.config.engine === "hindsight" || params.config.engine === "supermemory"
+          ? params.config.engine
+          : "openviking";
+      this.mode = params.config.mode === "external_local" ? "external_local" : "embedded";
+      if (params.config.externalUrls) {
+        for (const eng of ["openviking", "hindsight", "supermemory"] as MemoryEngineId[]) {
+          const candidate = params.config.externalUrls[eng];
+          if (candidate) {
+            this.externalUrls[eng] =
+              validateExternalEndpointUrl(candidate) ||
+              MEMORY_ENGINE_CATALOG[eng].defaultExternalUrl;
+          }
+        }
+      }
+      if (params.config.namespace !== undefined) {
+        this.namespace = normalizeNamespace(params.config.namespace);
+      }
+      this.persistConfig();
+    }
+
+    let hindsightUnitsRestored = 0;
+    let supermemoryFactsRestored = 0;
+
+    if (!params.restoreMemory) {
+      return { hindsightUnitsRestored, supermemoryFactsRestored };
+    }
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (params.mode === "replace") {
+        this.purgeAllData();
+      }
+
+      const upsertUnit = this.db.prepare(
+        `INSERT OR REPLACE INTO hindsight_units
+         (unit_id, bank_id, kind, content, entities_json, tags_json, session_id, source_ref, event_time, vector_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const u of params.hindsightUnits ?? []) {
+        const kind =
+          u.kind === "world" ||
+          u.kind === "experience" ||
+          u.kind === "opinion" ||
+          u.kind === "observation"
+            ? u.kind
+            : "world";
+        upsertUnit.run(
+          String(u.unit_id),
+          String(u.bank_id || "default"),
+          kind,
+          String(u.content ?? ""),
+          typeof u.entities_json === "string" ? u.entities_json : "[]",
+          typeof u.tags_json === "string" ? u.tags_json : "[]",
+          String(u.session_id ?? "global"),
+          String(u.source_ref ?? ""),
+          Number(u.event_time) || Date.now(),
+          typeof u.vector_json === "string" ? u.vector_json : "[]"
+        );
+        hindsightUnitsRestored++;
+      }
+
+      const upsertObs = this.db.prepare(
+        `INSERT OR REPLACE INTO hindsight_observations
+         (obs_id, bank_id, summary, supporting_unit_ids_json, updated_at)
+         VALUES (?, ?, ?, ?, ?)`
+      );
+      for (const o of params.hindsightObservations ?? []) {
+        upsertObs.run(
+          String(o.obs_id),
+          String(o.bank_id || "default"),
+          String(o.summary ?? ""),
+          typeof o.supporting_unit_ids_json === "string"
+            ? o.supporting_unit_ids_json
+            : "[]",
+          Number(o.updated_at) || Date.now()
+        );
+      }
+
+      const upsertFact = this.db.prepare(
+        `INSERT OR REPLACE INTO supermemory_profiles
+         (fact_id, namespace, fact_key, fact_value, kind, confidence, active, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const f of params.supermemoryProfiles ?? []) {
+        const kind = f.kind === "static" ? "static" : "dynamic";
+        upsertFact.run(
+          String(f.fact_id),
+          normalizeNamespace(f.namespace),
+          String(f.fact_key ?? "fact"),
+          String(f.fact_value ?? ""),
+          kind,
+          typeof f.confidence === "number" ? f.confidence : 0.9,
+          f.active ? 1 : 0,
+          Number(f.updated_at) || Date.now()
+        );
+        supermemoryFactsRestored++;
+      }
+
+      const upsertEdge = this.db.prepare(
+        `INSERT OR REPLACE INTO supermemory_edges
+         (edge_id, namespace, from_id, to_id, relation, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      );
+      for (const e of params.supermemoryEdges ?? []) {
+        upsertEdge.run(
+          String(e.edge_id),
+          normalizeNamespace(e.namespace),
+          String(e.from_id ?? ""),
+          String(e.to_id ?? ""),
+          String(e.relation ?? "updates"),
+          Number(e.created_at) || Date.now()
+        );
+      }
+
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+
+    return { hindsightUnitsRestored, supermemoryFactsRestored };
   }
 
   close(): void {

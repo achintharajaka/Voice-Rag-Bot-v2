@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { AuthHttpError, LocalPersistenceStore } from "../storage/local-store.js";
+import { decryptBackupSecrets, encryptBackupSecrets } from "../storage/backup-crypto.js";
 
 const tempDirs: string[] = [];
 
@@ -314,6 +315,153 @@ describe("LocalPersistenceStore Auth & Conversation Persistence", () => {
       });
     } finally {
       restarted.close();
+    }
+  });
+
+  it("exports settings, conversations, ACLs, and passphrase-encrypted secrets and restores across installations", async () => {
+    const srcDb = await makeDbPath();
+    const dstDb = await makeDbPath();
+    const defaults = {
+      transport: "browser_ws" as const,
+      livekitUrl: "ws://127.0.0.1:7880",
+      livekitApiKey: "devkey",
+      livekitApiSecret: "",
+      sipPort: 5060,
+      sipRtpPortRange: "10000-20000",
+      pbxSipDomain: "",
+      pbxSipUsername: "",
+      pbxSipPassword: "",
+      pbxFallbackExtension: "100",
+      pipecatUrl: "ws://127.0.0.1:8765",
+      jambonzWsUrl: "ws://127.0.0.1:3001",
+      codecPreference: "opus" as const,
+    };
+
+    const sourceStore = new LocalPersistenceStore(srcDb, { authSecret: "source-secret-A" });
+    let exported: ReturnType<LocalPersistenceStore["exportBackupData"]>;
+    try {
+      const { user: srcAdmin } = sourceStore.loginWithEmail("superadmin@rag.lk", "12345678");
+      sourceStore.saveUserPreferences(srcAdmin.id, {
+        theme: "dark",
+        uiLanguage: "si",
+        domain: "medical",
+        diagnosticsMinimized: true,
+        homeSectionOrder: ["controls", "diagnostics", "transcript", "visualizer"],
+      });
+      sourceStore.saveProviderCredential({
+        provider: "gemini",
+        apiKey: "AIzaSyPortableSecretKey7777",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        model: "gemini-3.5-flash-lite",
+      });
+      sourceStore.saveActiveAiConfig({
+        provider: "gemini",
+        model: "gemini-3.5-flash-lite",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        temperature: 0.1,
+      });
+      sourceStore.saveMemoryEngineCredential({
+        engine: "supermemory",
+        apiKey: "sm_portable_secret_999",
+        namespace: "ward_7",
+      });
+      sourceStore.saveMemoryEngineConfig({
+        engine: "supermemory",
+        mode: "external_local",
+        externalUrl: "https://api.supermemory.ai",
+        namespace: "ward_7",
+      });
+      sourceStore.saveVoiceTransportConfig(
+        {
+          transport: "livekit",
+          pbxSipDomain: "sip.clinic.lk",
+          pbxSipUsername: "bot01",
+          pbxSipPassword: "SipTrunkPassword#88",
+        },
+        defaults
+      );
+      sourceStore.saveConversationTurn({
+        turnId: "turn-portable-1",
+        sessionId: "sess-portable-1",
+        userId: srcAdmin.id,
+        srcLang: "eng_Latn",
+        tgtLang: "sin_Sinh",
+        sourceText: "Good morning clinic",
+        confidence: 0.99,
+        targetText: "සුභ උදෑසනක් සායනය",
+        appliedGlossaries: [],
+        appliedKnowledge: [],
+        appliedMemories: [],
+        timestamp: 2000,
+      });
+      sourceStore.recordMemoryOwner("mem_portable_1", srcAdmin.id);
+      sourceStore.updateMemoryOrder(srcAdmin.id, ["mem_portable_1"]);
+
+      exported = sourceStore.exportBackupData({ user: srcAdmin, transportDefaults: defaults });
+    } finally {
+      sourceStore.close();
+    }
+
+    // Passphrase crypto validation
+    expect(() =>
+      encryptBackupSecrets(exported.secretsPayload!, "123")
+    ).toThrow(AuthHttpError);
+
+    const envelope = encryptBackupSecrets(exported.secretsPayload!, "StrongPass!2026");
+    expect(envelope.algorithm).toBe("aes-256-gcm-scrypt");
+    expect(JSON.stringify(envelope)).not.toContain("AIzaSyPortableSecretKey7777");
+    expect(JSON.stringify(envelope)).not.toContain("sm_portable_secret_999");
+    expect(JSON.stringify(envelope)).not.toContain("SipTrunkPassword#88");
+
+    expect(() => decryptBackupSecrets(envelope, "")).toThrow(AuthHttpError);
+    expect(() => decryptBackupSecrets(envelope, "WrongPassphrase")).toThrow(AuthHttpError);
+    const decrypted = decryptBackupSecrets(envelope, "StrongPass!2026");
+
+    // Import into a brand new installation with different vault secret & user UUID
+    const destStore = new LocalPersistenceStore(dstDb, { authSecret: "dest-secret-B" });
+    try {
+      const { user: dstAdmin } = destStore.loginWithEmail("superadmin@rag.lk", "12345678");
+      const imported = destStore.importBackupData({
+        user: dstAdmin,
+        mode: "replace",
+        scope: "system",
+        restoreSettings: true,
+        restoreMemory: true,
+        preferences: exported.preferences,
+        activeAiConfig: exported.activeAiConfig,
+        providerConfigs: exported.providerConfigs,
+        memoryEngineConfig: exported.memoryEngineConfig,
+        memoryEngineNamespaces: exported.memoryEngineNamespaces,
+        voiceTransportConfig: exported.voiceTransportConfig,
+        decryptedSecrets: decrypted,
+        sessions: exported.sessions,
+        turns: exported.turns,
+        restoredMemories: [{ memory_id: "mem_portable_1", sort_order: 1 }],
+        transportDefaults: defaults,
+      });
+
+      expect(imported.preferencesUpdated).toBe(true);
+      expect(imported.aiSettingsRestored).toBe(true);
+      expect(imported.memoryEngineRestored).toBe(true);
+      expect(imported.voiceTransportRestored).toBe(true);
+      expect(imported.sessionsRestored).toBe(1);
+      expect(imported.turnsRestored).toBe(1);
+
+      expect(destStore.getUserPreferences(dstAdmin.id)).toMatchObject({
+        theme: "dark",
+        uiLanguage: "si",
+        diagnosticsMinimized: true,
+        homeSectionOrder: ["controls", "diagnostics", "transcript", "visualizer"],
+      });
+      expect(destStore.getDecryptedProviderKeys().gemini).toBe("AIzaSyPortableSecretKey7777");
+      expect(destStore.getDecryptedMemoryEngineKeys().supermemory).toBe("sm_portable_secret_999");
+      expect(destStore.getVoiceTransportConfig(defaults).runtime.pbxSipPassword).toBe(
+        "SipTrunkPassword#88"
+      );
+      expect(destStore.getConversationTurns(dstAdmin.id, "sess-portable-1")).toHaveLength(1);
+      expect(destStore.listOwnedMemoryIds(dstAdmin.id)).toEqual(["mem_portable_1"]);
+    } finally {
+      destStore.close();
     }
   });
 });
