@@ -23,12 +23,14 @@ import {
   type MemoryEngineMode,
   type SubsystemHealth,
   type TelephonyCodec,
+  type UiLanguage,
   type UserRole,
   type VoiceGender,
   type VoiceTransportHealth,
   type VoiceTransportId,
   type VoiceTransportPublicConfig,
 } from "@voice-rag/shared";
+import { getCopy } from "../lib/i18n.js";
 import { LANG_OPTIONS, VOICE_PERSONA_LABELS } from "../lib/ui-types.js";
 import { SkeletonLines, SuccessCheck, TextSwap } from "./MotionPrimitives.js";
 
@@ -39,7 +41,14 @@ export interface ProviderCredentialHint {
   model?: string;
 }
 
+export interface MemoryCredentialHint {
+  hasKey: boolean;
+  maskedHint: string;
+  namespace?: string;
+}
+
 interface ModelsViewProps {
+  uiLang: UiLanguage;
   userRole: UserRole;
   aiProvider: AiProviderId;
   activeAiModel: string;
@@ -53,17 +62,20 @@ interface ModelsViewProps {
   onChangeModel: (provider: AiProviderId, model: string) => void;
   onChangeBaseUrl: (provider: AiProviderId, baseUrl: string) => void;
   onFetchModels: (pendingApiKey?: string) => Promise<void>;
-  onSaveAiConfig: (pendingApiKey?: string) => Promise<void>;
+  onSaveAiConfig: (pendingApiKey?: string) => Promise<boolean>;
   memoryEngine: MemoryEngineId;
   memoryEngineMode: MemoryEngineMode;
   memoryExternalUrl: string;
+  memoryNamespace: string;
+  memoryHints: Partial<Record<MemoryEngineId, MemoryCredentialHint>>;
   memoryCheckMessage: string | null;
   memoryCheckOk: boolean;
   onSelectMemoryEngine: (engine: MemoryEngineId) => void;
   onChangeMemoryMode: (mode: MemoryEngineMode) => void;
   onChangeMemoryUrl: (url: string) => void;
-  onTestMemoryEngine: () => Promise<void>;
-  onSaveMemoryEngine: () => Promise<void>;
+  onChangeMemoryNamespace: (namespace: string) => void;
+  onTestMemoryEngine: (pendingApiKey?: string) => Promise<void>;
+  onSaveMemoryEngine: (pendingApiKey?: string) => Promise<void>;
   voiceTransportConfig: VoiceTransportPublicConfig;
   voiceTransportHealth: VoiceTransportHealth | null;
   transportCheckMessage: string | null;
@@ -73,10 +85,14 @@ interface ModelsViewProps {
   onTestVoiceTransport: (secrets?: {
     livekitApiSecret?: string;
     pbxSipPassword?: string;
+    asteriskAriPassword?: string;
+    freeswitchEslPassword?: string;
   }) => Promise<void>;
   onSaveVoiceTransport: (secrets?: {
     livekitApiSecret?: string;
     pbxSipPassword?: string;
+    asteriskAriPassword?: string;
+    freeswitchEslPassword?: string;
   }) => Promise<void>;
   targetLang: LangCode;
   voiceGender: VoiceGender;
@@ -91,6 +107,7 @@ interface ModelsViewProps {
 }
 
 export function ModelsView({
+  uiLang,
   userRole,
   aiProvider,
   activeAiModel,
@@ -108,11 +125,14 @@ export function ModelsView({
   memoryEngine,
   memoryEngineMode,
   memoryExternalUrl,
+  memoryNamespace,
+  memoryHints,
   memoryCheckMessage,
   memoryCheckOk,
   onSelectMemoryEngine,
   onChangeMemoryMode,
   onChangeMemoryUrl,
+  onChangeMemoryNamespace,
   onTestMemoryEngine,
   onSaveMemoryEngine,
   voiceTransportConfig,
@@ -134,40 +154,75 @@ export function ModelsView({
   health,
   onReturnToStudio,
 }: ModelsViewProps) {
+  const copy = getCopy(uiLang);
   const [showKey, setShowKey] = useState(false);
   const [pendingKeyInput, setPendingKeyInput] = useState("");
+  const [savingAi, setSavingAi] = useState(false);
+  const [showMemoryKey, setShowMemoryKey] = useState(false);
+  const [pendingMemoryKey, setPendingMemoryKey] = useState("");
   const [showLivekitSecret, setShowLivekitSecret] = useState(false);
   const [showPbxPassword, setShowPbxPassword] = useState(false);
+  const [showAriPassword, setShowAriPassword] = useState(false);
+  const [showEslPassword, setShowEslPassword] = useState(false);
   const [pendingLivekitSecret, setPendingLivekitSecret] = useState("");
   const [pendingPbxPassword, setPendingPbxPassword] = useState("");
+  const [pendingAriPassword, setPendingAriPassword] = useState("");
+  const [pendingEslPassword, setPendingEslPassword] = useState("");
   const selectedPreset = PROVIDER_CATALOG[aiProvider];
   const selectedMemPreset = MEMORY_ENGINE_CATALOG[memoryEngine];
   const selectedTransportPreset = VOICE_TRANSPORT_CATALOG[voiceTransportConfig.transport];
   const currentHint = providerHints[aiProvider];
+  const currentMemHint = memoryHints[memoryEngine];
   const isSuperadmin = userRole === "superadmin";
+  const dropdownModels =
+    !activeAiModel || availableModels.includes(activeAiModel)
+      ? availableModels
+      : [activeAiModel, ...availableModels];
 
   const handleSave = async () => {
-    await onSaveAiConfig(pendingKeyInput.trim() || undefined);
-    setPendingKeyInput("");
+    setSavingAi(true);
+    try {
+      const ok = await onSaveAiConfig(pendingKeyInput.trim() || undefined);
+      if (ok) {
+        setPendingKeyInput("");
+      }
+    } finally {
+      setSavingAi(false);
+    }
   };
 
   const handleFetch = async () => {
     await onFetchModels(pendingKeyInput.trim() || undefined);
   };
 
+  const handleSaveMemory = async () => {
+    await onSaveMemoryEngine(pendingMemoryKey.trim() || undefined);
+    setPendingMemoryKey("");
+  };
+
+  const handleTestMemory = async () => {
+    await onTestMemoryEngine(pendingMemoryKey.trim() || undefined);
+  };
+
   const handleSaveTransport = async () => {
     await onSaveVoiceTransport({
       livekitApiSecret: pendingLivekitSecret.trim() || undefined,
       pbxSipPassword: pendingPbxPassword.trim() || undefined,
+      asteriskAriPassword: pendingAriPassword.trim() || undefined,
+      freeswitchEslPassword: pendingEslPassword.trim() || undefined,
     });
     setPendingLivekitSecret("");
     setPendingPbxPassword("");
+    setPendingAriPassword("");
+    setPendingEslPassword("");
   };
 
   const handleTestTransport = async () => {
     await onTestVoiceTransport({
       livekitApiSecret: pendingLivekitSecret.trim() || undefined,
       pbxSipPassword: pendingPbxPassword.trim() || undefined,
+      asteriskAriPassword: pendingAriPassword.trim() || undefined,
+      freeswitchEslPassword: pendingEslPassword.trim() || undefined,
     });
   };
 
@@ -175,28 +230,28 @@ export function ModelsView({
     <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
       <div className="page-header">
         <div>
-          <h1 className="page-title">AI Providers and Voice Models</h1>
+          <h1 className="page-title">{copy.nav.modelsHeader}</h1>
           <p className="page-subtitle">
-            Switch between Cloud APIs (Gemini, Claude, OpenAI, Grok, Custom) or offline Local AI.
+            {copy.models.aiSubtitle}
           </p>
         </div>
         <button type="button" className="m3-btn filled" onClick={onReturnToStudio}>
-          <Mic size={16} /> Return to Voice RAG Bot
+          <Mic size={16} /> {copy.info.backToHomeBtn}
         </button>
       </div>
 
-      {/* Master-Detail AI Service Configuration (Zero Numbered Heading) */}
+      {/* Master-Detail AI Service Configuration */}
       <section className="m3-card">
         <div className="card-header-row">
           <div>
-            <h2 className="section-heading">AI Service and Model Configuration</h2>
+            <h2 className="section-heading">{copy.models.aiTitle}</h2>
             <p className="section-caption">
-              API keys are encrypted on the server and never stored in browser storage.
+              {copy.models.aiSubtitle}
             </p>
           </div>
           {!isSuperadmin && (
             <span className="m3-badge">
-              <Lock size={13} /> Admin access required to modify server keys
+              <Lock size={13} /> {copy.models.superadminLockNotice}
             </span>
           )}
         </div>
@@ -222,8 +277,14 @@ export function ModelsView({
                       {p.defaultModels.slice(0, 2).join(", ")}
                     </div>
                   </div>
-                  <span className={`m3-badge ${isSelected ? "active-pill" : ""}`}>
-                    {isSelected ? "Active" : p.isLocal ? "Local" : "API Key"}
+                  <span className={`m3-badge ${isSelected ? "active-pill" : providerHints[id]?.hasKey ? "ok" : ""}`}>
+                    {isSelected
+                      ? "Active"
+                      : p.isLocal
+                        ? "Local"
+                        : providerHints[id]?.hasKey
+                          ? "Saved"
+                          : "API Key"}
                   </span>
                 </button>
               );
@@ -245,19 +306,15 @@ export function ModelsView({
               <>
                 <div className="two-col-fields">
                   <div className="m3-field">
-                    <label>Select Model</label>
+                    <label>{copy.models.modelLabel}</label>
                     <div style={{ display: "flex", gap: 6 }}>
                       <select
                         className="m3-select"
                         disabled={!isSuperadmin}
-                        value={
-                          availableModels.includes(activeAiModel)
-                            ? activeAiModel
-                            : availableModels[0] ?? ""
-                        }
+                        value={activeAiModel || dropdownModels[0] || ""}
                         onChange={(e) => onChangeModel(aiProvider, e.target.value)}
                       >
-                        {availableModels.map((m) => (
+                        {dropdownModels.map((m) => (
                           <option key={m} value={m}>
                             {m}
                           </option>
@@ -269,16 +326,16 @@ export function ModelsView({
                         style={{ minHeight: 38, padding: "0 12px" }}
                         onClick={() => void handleFetch()}
                         disabled={fetchingModels || !isSuperadmin}
-                        title="Fetch latest models from provider API"
+                        title={copy.models.refreshModels}
                       >
-                        <RefreshCw size={14} /> Fetch
+                        <RefreshCw size={14} /> {copy.models.refreshModels}
                       </button>
                     </div>
                   </div>
 
                   {aiProvider !== "local_nllb" ? (
                     <div className="m3-field">
-                      <label>Endpoint URL</label>
+                      <label>{copy.models.baseUrlLabel}</label>
                       <input
                         className="m3-input"
                         disabled={!isSuperadmin}
@@ -307,9 +364,9 @@ export function ModelsView({
                       <KeyRound size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />
                       {selectedPreset.requiresApiKey
                         ? currentHint?.hasKey
-                          ? `Replace API Key (Stored: ${currentHint.maskedHint})`
-                          : `Enter API Key (${selectedPreset.label})`
-                        : "API Key (Optional for Local AI)"}
+                          ? `${copy.models.apiKeyLabel} (${currentHint.maskedHint})`
+                          : `${copy.models.apiKeyLabel} (${selectedPreset.label})`
+                        : copy.models.apiKeyLabel}
                     </label>
                     <div style={{ display: "flex", gap: 6 }}>
                       <input
@@ -321,9 +378,9 @@ export function ModelsView({
                         placeholder={
                           selectedPreset.requiresApiKey
                             ? currentHint?.hasKey
-                              ? "Key stored encrypted on server; enter new key to replace"
-                              : "Paste API key to store encrypted on server"
-                            : "Not required for local engines"
+                              ? copy.models.keepSavedKey
+                              : copy.models.pasteApiKey
+                            : copy.models.keepSavedKey
                         }
                       />
                       <button
@@ -356,23 +413,23 @@ export function ModelsView({
             <div className="card-header-row" style={{ marginTop: 4 }}>
               <div>
                 {aiCheckMessage ? (
-                  <span className="m3-badge primary">
+                  <span className={`m3-badge ${aiCheckSuccess ? "ok" : "primary"}`}>
                     {aiCheckSuccess && <SuccessCheck size={15} />}
                     {aiCheckMessage}
                   </span>
                 ) : (
                   <span className="section-caption">
-                    Click Fetch to query models directly from the server using your encrypted key.
+                    Paste your API key and click Save and Activate (or Fetch to load live models).
                   </span>
                 )}
               </div>
               <button
                 type="button"
                 className="m3-btn filled"
-                disabled={!isSuperadmin}
+                disabled={!isSuperadmin || savingAi}
                 onClick={() => void handleSave()}
               >
-                Save and Activate
+                {savingAi ? copy.models.checking : copy.models.saveActivateBtn}
               </button>
             </div>
           </div>
@@ -385,11 +442,10 @@ export function ModelsView({
           <div>
             <h2 className="section-heading">
               <Database size={16} style={{ verticalAlign: "middle", marginRight: 6 }} />
-              Free MIT Memory &amp; RAG Engine
+              {copy.models.memTitle}
             </h2>
             <p className="section-caption">
-              Choose between OpenViking, Hindsight, or Supermemory — all run 100% free &amp; offline
-              under open-source MIT architecture with optional local self-hosted Docker bridges.
+              {copy.models.memSubtitle}
             </p>
           </div>
           <span className="m3-badge ok">{selectedMemPreset.license}</span>
@@ -438,29 +494,32 @@ export function ModelsView({
 
             <div className="two-col-fields">
               <div className="m3-field">
-                <label>Runtime Mode (Free MIT Open Source)</label>
+                <label>{copy.models.memActiveMode}</label>
                 <select
                   className="m3-select"
                   disabled={!isSuperadmin}
                   value={memoryEngineMode}
                   onChange={(e) => onChangeMemoryMode(e.target.value as MemoryEngineMode)}
                 >
-                  <option value="embedded">Embedded Free MIT Local (Zero Setup)</option>
+                  <option value="embedded">{copy.models.memLocalMit}</option>
                   <option value="external_local">
-                    Self-Hosted Local Daemon + Embedded MIT Fallback
+                    {copy.models.memExternalServer}
                   </option>
                 </select>
               </div>
 
               <div className="m3-field">
-                <label>Self-Hosted Local URL (when using External Local Mode)</label>
+                <label>{copy.models.memExternalUrl}</label>
                 <div style={{ display: "flex", gap: 6 }}>
                   <input
                     className="m3-input"
                     disabled={!isSuperadmin || memoryEngineMode === "embedded"}
                     value={memoryExternalUrl}
                     onChange={(e) => onChangeMemoryUrl(e.target.value)}
-                    placeholder={selectedMemPreset.defaultExternalUrl}
+                    placeholder={
+                      selectedMemPreset.defaultCloudUrl ??
+                      selectedMemPreset.defaultExternalUrl
+                    }
                   />
                   {memoryEngineMode === "external_local" && (
                     <button
@@ -468,14 +527,106 @@ export function ModelsView({
                       className="m3-btn tonal"
                       style={{ minHeight: 38, padding: "0 12px" }}
                       disabled={!isSuperadmin}
-                      onClick={() => void onTestMemoryEngine()}
+                      onClick={() => void handleTestMemory()}
                     >
-                      <RefreshCw size={14} /> Test
+                      <RefreshCw size={14} /> {copy.models.memTestBtn}
                     </button>
                   )}
                 </div>
+                {selectedMemPreset.defaultCloudUrl && (
+                  <div className="chips-row" style={{ marginTop: 6 }}>
+                    <button
+                      type="button"
+                      className={`m3-btn ${memoryExternalUrl === selectedMemPreset.defaultCloudUrl && memoryEngineMode === "external_local" ? "tonal" : "outlined"}`}
+                      style={{ minHeight: 28, fontSize: "0.74rem", padding: "2px 10px" }}
+                      disabled={!isSuperadmin}
+                      onClick={() => {
+                        onChangeMemoryMode("external_local");
+                        onChangeMemoryUrl(selectedMemPreset.defaultCloudUrl!);
+                      }}
+                    >
+                      Cloud API ({selectedMemPreset.defaultCloudUrl.replace(/^https?:\/\//, "")})
+                    </button>
+                    <button
+                      type="button"
+                      className={`m3-btn ${memoryExternalUrl === selectedMemPreset.defaultExternalUrl && memoryEngineMode === "external_local" ? "tonal" : "outlined"}`}
+                      style={{ minHeight: 28, fontSize: "0.74rem", padding: "2px 10px" }}
+                      disabled={!isSuperadmin}
+                      onClick={() => {
+                        onChangeMemoryMode("external_local");
+                        onChangeMemoryUrl(selectedMemPreset.defaultExternalUrl);
+                      }}
+                    >
+                      Local Self-Hosted ({selectedMemPreset.defaultExternalUrl.replace(/^https?:\/\//, "")})
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
+
+            {(selectedMemPreset.supportsApiKey || memoryEngineMode === "external_local") && (
+              <div className="two-col-fields">
+                <div className="m3-field">
+                  <label>
+                    <KeyRound size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />
+                    {selectedMemPreset.label} API Key
+                    {currentMemHint?.hasKey && (
+                      <span className="m3-badge ok" style={{ marginLeft: 8 }}>
+                        <ShieldCheck size={12} /> Saved: {currentMemHint.maskedHint}
+                      </span>
+                    )}
+                  </label>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <input
+                      className="m3-input"
+                      type={showMemoryKey ? "text" : "password"}
+                      disabled={!isSuperadmin}
+                      value={pendingMemoryKey}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPendingMemoryKey(val);
+                        if (val.trim() && memoryEngineMode === "embedded") {
+                          onChangeMemoryMode("external_local");
+                          if (
+                            selectedMemPreset.defaultCloudUrl &&
+                            memoryExternalUrl === selectedMemPreset.defaultExternalUrl
+                          ) {
+                            onChangeMemoryUrl(selectedMemPreset.defaultCloudUrl);
+                          }
+                        }
+                      }}
+                      placeholder={
+                        currentMemHint?.hasKey
+                          ? "Leave blank to keep stored AES-256-GCM key..."
+                          : selectedMemPreset.supportsApiKey
+                            ? "sm_... (stored encrypted in SQLite)"
+                            : "Optional Bearer token..."
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="m3-btn outlined"
+                      style={{ minHeight: 38, padding: "0 10px" }}
+                      onClick={() => setShowMemoryKey((v) => !v)}
+                      title={showMemoryKey ? "Hide API Key" : "Show API Key"}
+                    >
+                      {showMemoryKey ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="m3-field">
+                  <label>{copy.models.memNamespace}</label>
+                  <input
+                    className="m3-input"
+                    disabled={!isSuperadmin}
+                    value={memoryNamespace}
+                    onChange={(e) => onChangeMemoryNamespace(e.target.value)}
+                    placeholder="default"
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="card-header-row">
               <div>
@@ -486,8 +637,7 @@ export function ModelsView({
                   </span>
                 ) : (
                   <span className="section-caption">
-                    All your documents, CSVs, schemas, and glossaries stay indexed cleanly when
-                    switching engines.
+                    {copy.models.memNote}
                   </span>
                 )}
               </div>
@@ -495,26 +645,25 @@ export function ModelsView({
                 type="button"
                 className="m3-btn filled"
                 disabled={!isSuperadmin}
-                onClick={() => void onSaveMemoryEngine()}
+                onClick={() => void handleSaveMemory()}
               >
-                Activate Memory Engine
+                {copy.models.memSaveBtn}
               </button>
             </div>
           </div>
         </div>
       </section>
 
-      {/* Voice Transport & SIP / PBX Switcher (LiveKit | Pipecat | Jambonz | Browser WS) */}
+      {/* Voice Transport & SIP / PBX Switcher */}
       <section className="m3-card">
         <div className="card-header-row">
           <div>
             <h2 className="section-heading">
               <PhoneCall size={16} style={{ verticalAlign: "middle", marginRight: 6 }} />
-              Voice Transport &amp; SIP / PBX
+              {copy.models.transportTitle}
             </h2>
             <p className="section-caption">
-              Switch between Self-Hosted LiveKit + SIP, Pipecat, Jambonz/FreeSWITCH, or Browser
-              WebSocket. SIP passwords are encrypted in SQLite via AES-256-GCM.
+              {copy.models.transportSubtitle}
             </p>
           </div>
           <span className="m3-badge ok">{selectedTransportPreset.license}</span>
@@ -574,7 +723,7 @@ export function ModelsView({
 
             <div className="two-col-fields">
               <div className="m3-field">
-                <label>Active Transport Engine</label>
+                <label>{copy.models.transportEngineLabel}</label>
                 <select
                   className="m3-select"
                   disabled={!isSuperadmin}
@@ -585,15 +734,16 @@ export function ModelsView({
                     })
                   }
                 >
-                  <option value="livekit">LiveKit (Self-Hosted) + SIP</option>
-                  <option value="pipecat">Pipecat Voice Pipeline</option>
-                  <option value="jambonz">Jambonz / FreeSWITCH</option>
-                  <option value="browser_ws">Browser WebSocket (Studio)</option>
+                  {(Object.keys(VOICE_TRANSPORT_CATALOG) as VoiceTransportId[]).map((id) => (
+                    <option key={id} value={id}>
+                      {VOICE_TRANSPORT_CATALOG[id].label}
+                    </option>
+                  ))}
                 </select>
               </div>
 
               <div className="m3-field">
-                <label>Preferred Call Audio Codec</label>
+                <label>{copy.models.codecLabel}</label>
                 <select
                   className="m3-select"
                   disabled={!isSuperadmin}
@@ -612,7 +762,23 @@ export function ModelsView({
               </div>
             </div>
 
-            {voiceTransportConfig.transport === "livekit" && (
+            {voiceTransportConfig.transport === "opensips" && (
+              <div className="m3-field">
+                <label>{copy.models.opensipsMiUrl}</label>
+                <input
+                  className="m3-input"
+                  disabled={!isSuperadmin}
+                  value={voiceTransportConfig.opensipsMiUrl}
+                  onChange={(e) =>
+                    onChangeVoiceTransportConfig({ opensipsMiUrl: e.target.value })
+                  }
+                  placeholder="http://127.0.0.1:8888/mi"
+                />
+              </div>
+            )}
+
+            {(voiceTransportConfig.transport === "livekit" ||
+              voiceTransportConfig.transport === "opensips") && (
               <>
                 <div className="three-col-fields">
                   <div className="m3-field">
@@ -654,7 +820,7 @@ export function ModelsView({
                         onChange={(e) => setPendingLivekitSecret(e.target.value)}
                         placeholder={
                           voiceTransportConfig.hasLivekitSecret
-                            ? "Encrypted; enter new secret to replace"
+                            ? copy.models.keepSavedKey
                             : "secret"
                         }
                       />
@@ -672,6 +838,142 @@ export function ModelsView({
                   </div>
                 </div>
               </>
+            )}
+
+            {voiceTransportConfig.transport === "asterisk" && (
+              <div className="two-col-fields">
+                <div className="m3-field">
+                  <label>{copy.models.asteriskAudioSocketPort}</label>
+                  <input
+                    type="number"
+                    className="m3-input"
+                    disabled={!isSuperadmin}
+                    value={voiceTransportConfig.asteriskAudiosocketPort ?? 9092}
+                    onChange={(e) =>
+                      onChangeVoiceTransportConfig({
+                        asteriskAudiosocketPort: Number(e.target.value) || 9092,
+                      })
+                    }
+                    placeholder="9092"
+                  />
+                </div>
+                <div className="m3-field">
+                  <label>{copy.models.asteriskAriUrl}</label>
+                  <input
+                    className="m3-input"
+                    disabled={!isSuperadmin}
+                    value={voiceTransportConfig.asteriskAriUrl}
+                    onChange={(e) =>
+                      onChangeVoiceTransportConfig({ asteriskAriUrl: e.target.value })
+                    }
+                    placeholder="http://127.0.0.1:8088/ari"
+                  />
+                </div>
+                <div className="m3-field">
+                  <label>{copy.models.asteriskAriUser}</label>
+                  <input
+                    className="m3-input"
+                    disabled={!isSuperadmin}
+                    value={voiceTransportConfig.asteriskAriUsername}
+                    onChange={(e) =>
+                      onChangeVoiceTransportConfig({ asteriskAriUsername: e.target.value })
+                    }
+                    placeholder="asterisk"
+                  />
+                </div>
+                <div className="m3-field">
+                  <label>
+                    <KeyRound size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />
+                    {voiceTransportConfig.hasAsteriskAriPassword
+                      ? `${copy.models.asteriskAriPass} (${voiceTransportConfig.asteriskAriPasswordHint})`
+                      : copy.models.asteriskAriPass}
+                  </label>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <input
+                      type={showAriPassword ? "text" : "password"}
+                      className="m3-input"
+                      disabled={!isSuperadmin}
+                      value={pendingAriPassword}
+                      onChange={(e) => setPendingAriPassword(e.target.value)}
+                      placeholder={
+                        voiceTransportConfig.hasAsteriskAriPassword
+                          ? copy.models.keepSavedKey
+                          : "ARI secret"
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="m3-btn m3-icon-btn"
+                      onClick={() => setShowAriPassword((v) => !v)}
+                      aria-label="Toggle ARI password"
+                    >
+                      {showAriPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {voiceTransportConfig.transport === "freeswitch" && (
+              <div className="three-col-fields">
+                <div className="m3-field">
+                  <label>{copy.models.freeswitchEslHost}</label>
+                  <input
+                    className="m3-input"
+                    disabled={!isSuperadmin}
+                    value={voiceTransportConfig.freeswitchEslHost}
+                    onChange={(e) =>
+                      onChangeVoiceTransportConfig({ freeswitchEslHost: e.target.value })
+                    }
+                    placeholder="127.0.0.1"
+                  />
+                </div>
+                <div className="m3-field">
+                  <label>{copy.models.freeswitchEslPort}</label>
+                  <input
+                    type="number"
+                    className="m3-input"
+                    disabled={!isSuperadmin}
+                    value={voiceTransportConfig.freeswitchEslPort}
+                    onChange={(e) =>
+                      onChangeVoiceTransportConfig({
+                        freeswitchEslPort: Number(e.target.value) || 8021,
+                      })
+                    }
+                    placeholder="8021"
+                  />
+                </div>
+                <div className="m3-field">
+                  <label>
+                    <KeyRound size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />
+                    {voiceTransportConfig.hasFreeswitchEslPassword
+                      ? `${copy.models.freeswitchEslPass} (${voiceTransportConfig.freeswitchEslPasswordHint})`
+                      : copy.models.freeswitchEslPass}
+                  </label>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <input
+                      type={showEslPassword ? "text" : "password"}
+                      className="m3-input"
+                      disabled={!isSuperadmin}
+                      value={pendingEslPassword}
+                      onChange={(e) => setPendingEslPassword(e.target.value)}
+                      placeholder={
+                        voiceTransportConfig.hasFreeswitchEslPassword
+                          ? copy.models.keepSavedKey
+                          : "ClueCon"
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="m3-btn m3-icon-btn"
+                      onClick={() => setShowEslPassword((v) => !v)}
+                      aria-label="Toggle ESL password"
+                    >
+                      {showEslPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </div>
+                </div>
+              </div>
             )}
 
             {voiceTransportConfig.transport === "pipecat" && (
@@ -820,7 +1122,7 @@ export function ModelsView({
                   </span>
                 ) : (
                   <span className="section-caption">
-                    Browser Studio `/ws` stays active alongside any SIP transport you enable.
+                    {copy.models.browserWsStayActive}
                   </span>
                 )}
               </div>
@@ -831,7 +1133,8 @@ export function ModelsView({
                   disabled={!isSuperadmin || testingTransport}
                   onClick={() => void handleTestTransport()}
                 >
-                  <RefreshCw size={14} /> {testingTransport ? "Testing" : "Test Connection"}
+                  <RefreshCw size={14} />{" "}
+                  {testingTransport ? copy.models.testingBtn : copy.models.testConnectionBtn}
                 </button>
                 <button
                   type="button"
@@ -839,7 +1142,7 @@ export function ModelsView({
                   disabled={!isSuperadmin}
                   onClick={() => void handleSaveTransport()}
                 >
-                  Save &amp; Activate
+                  {copy.models.saveTransportBtn}
                 </button>
               </div>
             </div>
@@ -851,9 +1154,9 @@ export function ModelsView({
       <section className="m3-card">
         <div className="card-header-row">
           <div>
-            <h2 className="section-heading">Trilingual Voice Models and Speech Engines</h2>
+            <h2 className="section-heading">{copy.models.voicesTitle}</h2>
             <p className="section-caption">
-              Offline Piper and MMS ONNX neural voices for Sinhala, Tamil, and English.
+              {copy.models.voicesSubtitle}
             </p>
           </div>
           <div className="chips-row">
@@ -861,10 +1164,10 @@ export function ModelsView({
               <span key={String(ttsEnabled)} className="icon-swap">
                 {ttsEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
               </span>
-              <TextSwap text={ttsEnabled ? "TTS Output On" : "TTS Muted"} />
+              <TextSwap text={ttsEnabled ? copy.studio.ttsOn : copy.studio.ttsMuted} />
             </button>
             <button type="button" className="m3-btn" onClick={onToggleHalfDuplex}>
-              <TextSwap text={halfDuplexGuard ? "Echo Guard On" : "Full-Duplex"} />
+              <TextSwap text={halfDuplexGuard ? copy.studio.echoGuardOn : copy.studio.fullDuplex} />
             </button>
           </div>
         </div>
@@ -907,7 +1210,7 @@ export function ModelsView({
                             {VOICE_PERSONA_LABELS[lang.code][gender].full}
                           </div>
                           <div className="section-caption" style={{ fontSize: "0.78rem" }}>
-                            {ready ? "ONNX Loaded" : "Initializing"}
+                            {ready ? copy.models.onnxLoaded : copy.models.initializing}
                           </div>
                         </div>
                       </div>
@@ -918,7 +1221,7 @@ export function ModelsView({
                           style={{ minHeight: 30, padding: "0 10px", fontSize: "0.78rem" }}
                           onClick={() => onSelectVoice(lang.code, gender)}
                         >
-                          {isActiveVoice ? "Selected" : "Use"}
+                          {isActiveVoice ? copy.models.selectedBtn : copy.models.useBtn}
                         </button>
                         <button
                           type="button"
@@ -926,7 +1229,7 @@ export function ModelsView({
                           style={{ minHeight: 30, padding: "0 10px", fontSize: "0.78rem" }}
                           onClick={() => onTestVoice(lang.code, gender)}
                         >
-                          Test
+                          {copy.models.testVoiceBtn}
                         </button>
                       </div>
                     </div>

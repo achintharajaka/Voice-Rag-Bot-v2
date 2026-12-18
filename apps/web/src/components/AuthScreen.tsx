@@ -11,7 +11,8 @@ import {
   Sun,
   UserPlus,
 } from "lucide-react";
-import type { AuthSessionResponse } from "@voice-rag/shared";
+import type { AuthSessionResponse, UiLanguage } from "@voice-rag/shared";
+import { getCopy } from "../lib/i18n";
 import { BrandIcon } from "./BrandIcon.js";
 import { ExpandablePanel, InteractiveTilt } from "./MotionPrimitives.js";
 
@@ -19,6 +20,8 @@ type AuthMode = "signin" | "signup" | "gmail";
 
 interface AuthScreenProps {
   theme: "dark" | "light";
+  uiLang: UiLanguage;
+  onChangeUiLang: (lang: UiLanguage) => void;
   onToggleTheme: () => void;
   googleOAuthEnabled: boolean;
   initialError?: string | null;
@@ -50,11 +53,14 @@ function GoogleGlyph() {
 
 export function AuthScreen({
   theme,
+  uiLang,
+  onChangeUiLang,
   onToggleTheme,
   googleOAuthEnabled,
   initialError,
   onAuthenticated,
 }: AuthScreenProps) {
+  const copy = getCopy(uiLang);
   const [mode, setMode] = useState<AuthMode>("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -100,11 +106,11 @@ export function AuthScreen({
     e.preventDefault();
     setError(null);
     if (password.length < 8) {
-      showFormError("Password must be at least 8 characters long.");
+      showFormError(copy.auth.errPwdShort);
       return;
     }
     if (password !== confirmPassword) {
-      showFormError("Passwords do not match.");
+      showFormError(copy.auth.errPwdMatch);
       return;
     }
     setSubmitting(true);
@@ -168,12 +174,30 @@ export function AuthScreen({
 
   return (
     <div className="auth-page">
-      <div className="auth-theme-toggle">
+      <div className="auth-theme-toggle" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div className="m3-segmented compact">
+          {(
+            [
+              { id: "en", label: "EN" },
+              { id: "si", label: "සිංහල" },
+              { id: "ta", label: "தமிழ்" },
+            ] as { id: UiLanguage; label: string }[]
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              className={`m3-seg-btn ${uiLang === opt.id ? "active" : ""}`}
+              onClick={() => onChangeUiLang(opt.id)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
         <button
           type="button"
           className="m3-btn m3-icon-btn"
           onClick={onToggleTheme}
-          title={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+          title={theme === "dark" ? copy.nav.themeLight : copy.nav.themeDark}
           aria-label="Toggle color theme"
         >
           <span key={theme} className="icon-swap">
@@ -191,7 +215,7 @@ export function AuthScreen({
                 Voice RAG Bot
               </h1>
               <p className="page-subtitle">
-                Local-First Trilingual Voice RAG Bot and Knowledge Memory
+                {copy.auth.subtitle}
               </p>
             </div>
           </div>
@@ -205,7 +229,7 @@ export function AuthScreen({
                 setMode("signin");
               }}
             >
-              Sign In
+              {copy.auth.signInTab}
             </button>
             <button
               type="button"
@@ -215,7 +239,7 @@ export function AuthScreen({
                 setMode("signup");
               }}
             >
-              Sign Up with Email
+              {copy.auth.signUpTab}
             </button>
           </div>
 
@@ -234,7 +258,7 @@ export function AuthScreen({
               <div className="m3-field">
                 <label>
                   <Mail size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />
-                  Email Address
+                  {copy.auth.emailLabel}
                 </label>
                 <input
                   type="email"
@@ -250,7 +274,7 @@ export function AuthScreen({
               <div className="m3-field">
                 <label>
                   <KeyRound size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />
-                  Password
+                  {copy.auth.passwordLabel}
                 </label>
                 <div style={{ display: "flex", gap: 6 }}>
                   <input
@@ -259,7 +283,7 @@ export function AuthScreen({
                     className="m3-input"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter your password"
+                    placeholder={copy.auth.passwordPlaceholder}
                     autoComplete="current-password"
                   />
                   <button
@@ -281,14 +305,14 @@ export function AuthScreen({
                 style={{ minHeight: 42, width: "100%" }}
                 disabled={submitting}
               >
-                <LogIn size={16} /> {submitting ? "Signing in" : "Sign In Now"}
+                <LogIn size={16} /> {submitting ? copy.auth.signingInBtn : copy.auth.signInBtn}
               </button>
 
               <div className="m3-section-block" style={{ padding: "10px 12px", gap: 6 }}>
                 <div className="card-header-row" style={{ gap: 8 }}>
                   <span style={{ fontSize: "0.8rem", color: "var(--md-on-surface-variant)" }}>
                     <ShieldCheck size={13} style={{ verticalAlign: "middle", marginRight: 4 }} />
-                    Preset Admin <code className="mono">superadmin@rag.lk</code>
+                    {copy.auth.presetAdmin} <code className="mono">superadmin@rag.lk</code>
                   </span>
                   <button
                     type="button"
@@ -299,7 +323,7 @@ export function AuthScreen({
                       setPassword("12345678");
                     }}
                   >
-                    Fill Preset
+                    {copy.auth.fillPreset}
                   </button>
                 </div>
                 <button
@@ -307,13 +331,12 @@ export function AuthScreen({
                   className="learn-more-link"
                   onClick={() => setShowAuthHelp((v) => !v)}
                 >
-                  <span>Local security details</span>
+                  <span>{copy.auth.localSecurity}</span>
                   <ChevronRight size={14} />
                 </button>
                 <ExpandablePanel open={showAuthHelp}>
                   <div style={{ fontSize: "0.78rem", color: "var(--md-on-surface-variant)", paddingTop: 4 }}>
-                    Default preset password is <code className="mono">12345678</code>. Update your
-                    email and password inside Account settings after signing in.
+                    {copy.auth.localSecurityHint}
                   </div>
                 </ExpandablePanel>
               </div>
@@ -323,19 +346,19 @@ export function AuthScreen({
           {mode === "signup" && (
             <form onSubmit={handleSignUp} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div className="m3-field">
-                <label>Full Name</label>
+                <label>{copy.auth.fullNameLabel}</label>
                 <input
                   type="text"
                   className="m3-input"
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="Your display name"
+                  placeholder={copy.auth.fullNamePlaceholder}
                   autoComplete="name"
                 />
               </div>
 
               <div className="m3-field">
-                <label>Email Address</label>
+                <label>{copy.auth.emailLabel}</label>
                 <input
                   type="email"
                   required
@@ -349,7 +372,7 @@ export function AuthScreen({
 
               <div className="two-col-fields">
                 <div className="m3-field">
-                  <label>Password (8+ chars)</label>
+                  <label>{copy.auth.password8Plus}</label>
                   <input
                     type={showPassword ? "text" : "password"}
                     required
@@ -361,7 +384,7 @@ export function AuthScreen({
                   />
                 </div>
                 <div className="m3-field">
-                  <label>Confirm Password</label>
+                  <label>{copy.auth.confirmPassword}</label>
                   <input
                     type={showPassword ? "text" : "password"}
                     required
@@ -380,7 +403,8 @@ export function AuthScreen({
                 style={{ minHeight: 42, width: "100%" }}
                 disabled={submitting}
               >
-                <UserPlus size={16} /> {submitting ? "Creating Account" : "Create Account"}
+                <UserPlus size={16} />{" "}
+                {submitting ? copy.auth.creatingAccountBtn : copy.auth.createAccountBtn}
               </button>
             </form>
           )}
@@ -388,12 +412,11 @@ export function AuthScreen({
           {mode === "gmail" && (
             <form onSubmit={handleGmailSubmit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div style={{ fontSize: "0.82rem", color: "var(--md-on-surface-variant)" }}>
-                Local Gmail sign-in mode is active. Set <code className="mono">GOOGLE_CLIENT_ID</code> in{" "}
-                <code className="mono">.env</code> to verify via Google OAuth redirect.
+                {copy.auth.gmailNotice}
               </div>
 
               <div className="m3-field">
-                <label>Gmail Address</label>
+                <label>{copy.auth.gmailAddress}</label>
                 <input
                   type="email"
                   required
@@ -406,13 +429,13 @@ export function AuthScreen({
               </div>
 
               <div className="m3-field">
-                <label>Display Name (optional)</label>
+                <label>{copy.auth.displayNameOptional}</label>
                 <input
                   type="text"
                   className="m3-input"
                   value={gmailName}
                   onChange={(e) => setGmailName(e.target.value)}
-                  placeholder="Your name"
+                  placeholder={copy.auth.fullNamePlaceholder}
                 />
               </div>
 
@@ -422,7 +445,8 @@ export function AuthScreen({
                 style={{ minHeight: 42, width: "100%" }}
                 disabled={submitting}
               >
-                <GoogleGlyph /> {submitting ? "Connecting" : "Continue with Gmail"}
+                <GoogleGlyph />{" "}
+                {submitting ? copy.auth.connectingBtn : copy.auth.continueGmailBtn}
               </button>
 
               <button
@@ -433,7 +457,7 @@ export function AuthScreen({
                   setMode("signin");
                 }}
               >
-                Back to Sign In
+                {copy.auth.backToSignIn}
               </button>
             </form>
           )}
@@ -441,7 +465,7 @@ export function AuthScreen({
           {mode !== "gmail" && (
             <>
               <div className="divider-row">
-                <span>or</span>
+                <span>{copy.auth.orDivider}</span>
               </div>
               <button
                 type="button"
@@ -450,7 +474,7 @@ export function AuthScreen({
                 onClick={handleContinueWithGmail}
               >
                 <GoogleGlyph />
-                {googleOAuthEnabled ? "Sign in with Google" : "Sign in with Gmail"}
+                {googleOAuthEnabled ? copy.auth.signInGoogle : copy.auth.signInGmail}
               </button>
             </>
           )}

@@ -534,6 +534,12 @@ code {
   color: var(--md-on-danger-container);
 }
 
+.m3-badge.warn {
+  background: color-mix(in srgb, #f59e0b 18%, var(--md-surface-container));
+  color: var(--md-on-surface);
+  border: 1px solid color-mix(in srgb, #f59e0b 48%, transparent);
+}
+
 .chips-row {
   display: flex;
   flex-wrap: wrap;
@@ -1645,5 +1651,168 @@ code {
   *::after {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+
+/* Home Live Service Diagnostics */
+.diag-card {
+  gap: 14px;
+}
+
+.diag-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 10px;
+}
+
+.diag-item {
+  border-radius: 14px;
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-low);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.diag-item.error {
+  border-color: color-mix(in srgb, var(--md-danger) 55%, var(--md-outline-variant));
+  background: color-mix(in srgb, var(--md-danger-container) 36%, var(--md-surface));
+}
+
+.diag-item.warn {
+  border-color: color-mix(in srgb, #f59e0b 55%, var(--md-outline-variant));
+  background: color-mix(in srgb, #f59e0b 10%, var(--md-surface));
+}
+
+.diag-item.ok {
+  border-color: color-mix(in srgb, var(--md-primary) 26%, var(--md-outline-variant));
+}
+
+.diag-item-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.diag-item-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--md-on-surface);
+}
+
+.diag-item-detail {
+  font-size: 0.81rem;
+  line-height: 1.45;
+  color: var(--md-on-surface-variant);
+  word-break: break-word;
+}
+
+.diag-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+}
+
+/* About This System / Non-Technical Encyclopedia */
+.guide-flow-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.guide-flow-step {
+  background: var(--md-surface);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 12px;
+  padding: 11px 13px;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--md-on-surface);
+}
+
+.guide-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 16px;
+}
+
+.guide-card {
+  border-radius: 18px;
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-low);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.guide-card.focused {
+  border: 2px solid var(--md-primary);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--md-primary) 16%, transparent);
+  background: var(--md-surface);
+}
+
+.guide-explain-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.guide-sublabel {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--md-primary);
+  margin-bottom: 3px;
+}
+
+.guide-paragraph {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  color: var(--md-on-surface);
+}
+
+.guide-setup-box {
+  background: var(--md-surface);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 12px;
+  padding: 11px 14px;
+}
+
+.guide-steps {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.84rem;
+  line-height: 1.48;
+  color: var(--md-on-surface);
+}
+
+.guide-code {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-container);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--md-on-surface);
+}
+
+@media (max-width: 560px) {
+  .guide-cards-grid {
+    grid-template-columns: 1fr;
   }
 }

@@ -867,9 +867,19 @@ export class OpenVikingStore {
     return this.memoryEngines!.setConfig(next);
   }
 
-  async testMemoryEngineConnection(externalUrl?: string, engine?: MemoryEngineId) {
+  async testMemoryEngineConnection(
+    externalUrl?: string,
+    engine?: MemoryEngineId,
+    apiKey?: string,
+    namespace?: string
+  ) {
     await this.init();
-    return this.memoryEngines!.testExternalConnection(externalUrl, engine);
+    return this.memoryEngines!.testExternalConnection(
+      externalUrl,
+      engine,
+      apiKey,
+      namespace
+    );
   }
 
   async getMemoryEngineInsights(): Promise<MemoryEngineInsights> {

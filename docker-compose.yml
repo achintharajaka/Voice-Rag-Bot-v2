@@ -35,6 +35,7 @@ services:
       MCP_HTTP_URL: "http://mcp-openviking-server:3333/mcp"
       WHISPER_SI_URL: "http://whisper-si:8081"
       WHISPER_TA_URL: "http://whisper-ta:8082"
+      WHISPER_EN_URL: "http://whisper-en:8084"
       OLLAMA_HOST: "http://ollama:11434"
       OLLAMA_MODEL: "qwen2.5:7b-instruct-q4_K_M"
       HF_CACHE_DIR: "/models/hf-cache"
@@ -83,6 +84,14 @@ services:
       - ./models:/models
     ports:
       - "8082:8082"
+
+  whisper-en:
+    image: ghcr.io/ggml-org/whisper.cpp:main-cuda
+    command: whisper-server -m /models/asr/ggml-base.en-q5_1.bin -l en --host 0.0.0.0 --port 8084
+    volumes:
+      - ./models:/models
+    ports:
+      - "8084:8084"
 
   ollama:
     image: ollama/ollama:latest
@@ -136,6 +145,19 @@ services:
       - "10000-10100:10000-10100/udp"
     volumes:
       - ./config/sip.yaml:/sip/config.yaml:ro
+
+  # Optional OpenSIPS SIP Proxy / SBC in front of LiveKit SIP (:5062 SIP, :8888 mi_http)
+  # Run with: docker compose --profile telephony --profile opensips up -d
+  opensips:
+    image: opensips/opensips:latest
+    profiles: ["opensips"]
+    restart: unless-stopped
+    ports:
+      - "5062:5062/udp"
+      - "5062:5062/tcp"
+      - "8888:8888"
+    volumes:
+      - ./config/opensips/opensips.cfg:/etc/opensips/opensips.cfg:ro
 
 volumes:
   ollama_data:

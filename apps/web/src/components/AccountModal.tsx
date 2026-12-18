@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   AlertTriangle,
+  Globe,
   KeyRound,
   LogOut,
   Mail,
@@ -8,11 +9,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { AuthUser } from "@voice-rag/shared";
+import type { AuthUser, UiLanguage } from "@voice-rag/shared";
+import { getCopy } from "../lib/i18n";
 import { AnimatedCheckbox, SuccessCheck } from "./MotionPrimitives.js";
 
 interface AccountModalProps {
   user: AuthUser;
+  uiLang: UiLanguage;
+  onChangeUiLang: (lang: UiLanguage) => void;
   autoLearnEnabled: boolean;
   onToggleAutoLearn: () => void;
   sessionCount: number;
@@ -33,6 +37,8 @@ interface AccountModalProps {
 
 export function AccountModal({
   user,
+  uiLang,
+  onChangeUiLang,
   autoLearnEnabled,
   onToggleAutoLearn,
   sessionCount,
@@ -44,6 +50,7 @@ export function AccountModal({
   onClearAllData,
   onLogout,
 }: AccountModalProps) {
+  const copy = getCopy(uiLang);
   const [newEmail, setNewEmail] = useState(user.email);
   const [emailPassword, setEmailPassword] = useState("");
   const [emailStatus, setEmailStatus] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -116,10 +123,17 @@ export function AccountModal({
       <div className="m3-card account-modal">
         <div className="card-header-row">
           <div>
-            <h2 className="section-heading">{user.displayName}</h2>
+            <h2 className="section-heading">
+              {user.displayName}{" "}
+              <span className="section-caption" style={{ fontWeight: 500 }}>
+                ({copy.account.title})
+              </span>
+            </h2>
             <div className="chips-row" style={{ marginTop: 4 }}>
               <span className="m3-badge primary">{user.email}</span>
-              <span className="m3-badge">{user.role}</span>
+              <span className="m3-badge">
+                {user.role === "superadmin" ? copy.nav.superadminRole : copy.nav.memberRole}
+              </span>
               <span className="m3-badge ok">
                 {user.authProvider === "gmail" ? "Gmail Account" : "Local Account"}
               </span>
@@ -135,15 +149,46 @@ export function AccountModal({
           </button>
         </div>
 
+        {/* System Display Language Switcher (English | සිංහල | தமிழ்) */}
+        <div className="m3-section-block">
+          <div className="card-header-row">
+            <div>
+              <strong style={{ fontSize: "0.92rem" }}>
+                <Globe size={14} style={{ verticalAlign: "middle", marginRight: 6 }} />
+                {copy.account.systemLangTitle}
+              </strong>
+              <p className="section-caption">{copy.account.systemLangHint}</p>
+            </div>
+          </div>
+          <div className="chips-row">
+            {(
+              [
+                { id: "en", label: "English" },
+                { id: "si", label: "සිංහල (Sinhala)" },
+                { id: "ta", label: "தமிழ் (Tamil)" },
+              ] as { id: UiLanguage; label: string }[]
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={`m3-btn ${uiLang === opt.id ? "filled" : "tonal"}`}
+                onClick={() => onChangeUiLang(opt.id)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         {/* Change Email */}
         <form className="m3-section-block" onSubmit={handleSaveEmail}>
           <strong style={{ fontSize: "0.92rem" }}>
             <Mail size={14} style={{ verticalAlign: "middle", marginRight: 6 }} />
-            Change Email Address
+            {copy.account.updateEmailTitle}
           </strong>
           <div className="two-col-fields">
             <div className="m3-field">
-              <label>New Email</label>
+              <label>{copy.account.emailAddressLabel}</label>
               <input
                 type="email"
                 required
@@ -153,7 +198,7 @@ export function AccountModal({
               />
             </div>
             <div className="m3-field">
-              <label>Current Password (required if set)</label>
+              <label>{copy.account.currentPassword}</label>
               <input
                 type="password"
                 className="m3-input"
@@ -173,7 +218,7 @@ export function AccountModal({
               )}
             </div>
             <button type="submit" className="m3-btn tonal" disabled={savingEmail}>
-              {savingEmail ? "Updating" : "Save Email"}
+              {savingEmail ? "..." : copy.account.saveEmailBtn}
             </button>
           </div>
         </form>
@@ -182,11 +227,11 @@ export function AccountModal({
         <form className="m3-section-block" onSubmit={handleSavePassword}>
           <strong style={{ fontSize: "0.92rem" }}>
             <KeyRound size={14} style={{ verticalAlign: "middle", marginRight: 6 }} />
-            Change Password
+            {copy.account.changePasswordTitle}
           </strong>
           <div className="three-col-fields">
             <div className="m3-field">
-              <label>Current Password</label>
+              <label>{copy.account.currentPassword}</label>
               <input
                 type="password"
                 className="m3-input"
@@ -196,7 +241,7 @@ export function AccountModal({
               />
             </div>
             <div className="m3-field">
-              <label>New Password</label>
+              <label>{copy.account.newPassword}</label>
               <input
                 type="password"
                 required
@@ -230,7 +275,7 @@ export function AccountModal({
               )}
             </div>
             <button type="submit" className="m3-btn tonal" disabled={savingPwd}>
-              {savingPwd ? "Updating" : "Save Password"}
+              {savingPwd ? "..." : copy.account.updatePasswordBtn}
             </button>
           </div>
         </form>
@@ -241,16 +286,16 @@ export function AccountModal({
             <div>
               <strong style={{ fontSize: "0.92rem" }}>
                 <RefreshCw size={14} style={{ verticalAlign: "middle", marginRight: 6 }} />
-                Self-Updating Local Knowledge
+                {copy.account.autoMemoryTitle}
               </strong>
               <p className="section-caption">
-                Automatically learns facts, preferences, and terminology pairs into your active memory engine.
+                {copy.account.autoMemoryDesc}
               </p>
             </div>
             <AnimatedCheckbox
               checked={autoLearnEnabled}
               onChange={() => onToggleAutoLearn()}
-              label={autoLearnEnabled ? "Enabled" : "Paused"}
+              label={autoLearnEnabled ? copy.account.autoSaveOn : copy.account.autoSaveOff}
             />
           </div>
 
@@ -260,12 +305,10 @@ export function AccountModal({
             <div>
               <div style={{ fontWeight: 700, fontSize: "0.86rem", color: "var(--md-danger)" }}>
                 <AlertTriangle size={14} style={{ verticalAlign: "middle", marginRight: 5 }} />
-                Saved Data ({sessionCount} conversations, {docCount} docs, {memoryCount} memories)
+                {copy.account.dangerZoneTitle} ({sessionCount} / {docCount} / {memoryCount})
               </div>
               <div className="section-caption">
-                {user.role === "superadmin"
-                  ? "Permanently clear all saved conversations, RAG documents, and memories."
-                  : "Permanently clear all your saved conversations and personal memories."}
+                {copy.account.dangerZoneDesc}
               </div>
             </div>
 
@@ -275,7 +318,7 @@ export function AccountModal({
                 className="m3-btn danger"
                 onClick={() => setConfirmErase(true)}
               >
-                <Trash2 size={14} /> Clear All Data
+                <Trash2 size={14} /> {copy.account.clearAllBtn}
               </button>
             ) : (
               <div className="chips-row">
@@ -293,7 +336,7 @@ export function AccountModal({
                   onClick={() => void handleConfirmClearAll()}
                   disabled={erasing}
                 >
-                  {erasing ? "Erasing" : "Erase Permanently"}
+                  {erasing ? copy.account.clearingBtn : copy.account.clearAllBtn}
                 </button>
               </div>
             )}
@@ -302,10 +345,10 @@ export function AccountModal({
 
         <div className="card-header-row">
           <span style={{ fontSize: "0.8rem", color: "var(--md-on-surface-variant)" }}>
-            Conversations and encrypted keys are persisted locally in SQLite.
+            {copy.account.signedInAs} {user.authProvider}
           </span>
           <button type="button" className="m3-btn" onClick={() => void onLogout()}>
-            <LogOut size={15} /> Sign Out
+            <LogOut size={15} /> {copy.account.signOutBtn}
           </button>
         </div>
       </div>

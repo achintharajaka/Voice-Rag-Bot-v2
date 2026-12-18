@@ -336,4 +336,164 @@ describe("OpenViking LanceDB Context Store, Multi-Format Knowledge & Memory", ()
       await store.close();
     }
   });
+
+  it("connects to external Supermemory Cloud API v5 using Bearer API key and namespace", async () => {
+    const store = await makeTempStore();
+    const mcpServer = createOpenVikingMcpServer(store);
+    const client = new Client({ name: "supermemory-api-test", version: "2.1.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+    const originalFetch = globalThis.fetch;
+    const seenRequests: { url: string; auth: string | null; body: unknown }[] = [];
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const hdrs = new Headers(init?.headers);
+      const auth = hdrs.get("authorization");
+      const rawBody = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      seenRequests.push({ url, auth, body: rawBody });
+
+      if (auth !== "Bearer sm_valid_test_12345") {
+        return new Response(JSON.stringify({ error: "Unauthorized" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      if (url.endsWith("/ns/clinic_ops/profile")) {
+        return new Response(
+          JSON.stringify({
+            profile: {
+              static: [{ id: "f1", memory: "Prefers Sinhala replies" }],
+              dynamic: [{ id: "d1", memory: "Follow-up cardiology consult" }],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (url.endsWith("/ns/clinic_ops/search")) {
+        return new Response(
+          JSON.stringify({
+            results: [{ memory: "Ward 4 discharge instructions updated" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (url.endsWith("/ns/clinic_ops/document")) {
+        return new Response(JSON.stringify({ id: "doc1" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response("Not found", { status: 404 });
+    }) as typeof fetch;
+
+    await Promise.all([
+      mcpServer.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+
+    try {
+      // 1. Missing API key on api.supermemory.ai must fail cleanly
+      const missingRes = await client.callTool({
+        name: "test_memory_engine_connection",
+        arguments: {
+          engine: "supermemory",
+          externalUrl: "https://api.supermemory.ai",
+          namespace: "clinic_ops",
+        },
+      });
+      const missingParsed = JSON.parse(
+        (missingRes.content as { text: string }[])[0]!.text
+      );
+      expect(missingParsed.ok).toBe(false);
+      expect(missingParsed.detail).toContain("API key required");
+
+      // 2. Invalid API key gets 401 failure instead of false positive
+      const badRes = await client.callTool({
+        name: "test_memory_engine_connection",
+        arguments: {
+          engine: "supermemory",
+          externalUrl: "https://api.supermemory.ai",
+          apiKey: "sm_wrong_key",
+          namespace: "clinic_ops",
+        },
+      });
+      const badParsed = JSON.parse((badRes.content as { text: string }[])[0]!.text);
+      expect(badParsed.ok).toBe(false);
+      expect(badParsed.detail).toContain("401");
+
+      // 3. Valid API key activates external Supermemory Cloud mode and never exposes raw key
+      const setRes = await client.callTool({
+        name: "set_memory_engine",
+        arguments: {
+          engine: "supermemory",
+          mode: "external_local",
+          externalUrl: "https://api.supermemory.ai",
+          apiKey: "sm_valid_test_12345",
+          namespace: "clinic_ops",
+        },
+      });
+      const setText = (setRes.content as { text: string }[])[0]!.text;
+      expect(setText).not.toContain("sm_valid_test_12345");
+      const setParsed = JSON.parse(setText);
+      expect(setParsed.engine).toBe("supermemory");
+      expect(setParsed.mode).toBe("external_local");
+      expect(setParsed.externalConnected).toBe(true);
+      expect(setParsed.hasApiKey).toBe(true);
+      expect(setParsed.namespace).toBe("clinic_ops");
+
+      // 4. Saving memory forwards POST /ns/clinic_ops/document with Bearer auth
+      await store.saveMemory({
+        sessionId: "sess-sm-cloud",
+        title: "Clinic policy",
+        content: "Cardiology clinic opens at 8 AM.",
+        tags: ["clinic"],
+        lang: "eng_Latn",
+      });
+      await new Promise((r) => setTimeout(r, 30));
+
+      const docReq = seenRequests.find((r) =>
+        r.url.endsWith("/ns/clinic_ops/document")
+      );
+      expect(docReq).toBeDefined();
+      expect(docReq?.auth).toBe("Bearer sm_valid_test_12345");
+
+      // 5. Recall queries v5 profile & hybrid search and parses results
+      const ctx = await store.retrieveContext({
+        session_id: "sess-sm-cloud",
+        source_text: "What are the discharge instructions?",
+        src_lang: "eng_Latn",
+        tgt_lang: "eng_Latn",
+        domain: "medical",
+        dialect_hint: "standard",
+        top_k: 5,
+        interaction_mode: "conversation",
+      });
+      expect(ctx.engine_used).toBe("supermemory");
+      expect(ctx.external_connected).toBe(true);
+      expect(ctx.profile_summary).toContain("Remote Static: Prefers Sinhala replies");
+      expect(ctx.reflective_insights).toContain(
+        "[supermemory-remote] Ward 4 discharge instructions updated"
+      );
+      expect(ctx.uris_queried).toContain("supermemory://ns/clinic_ops/profile");
+
+      const searchReq = seenRequests.find((r) =>
+        r.url.endsWith("/ns/clinic_ops/search")
+      );
+      expect(searchReq?.auth).toBe("Bearer sm_valid_test_12345");
+      expect((searchReq?.body as { query?: string; searchMode?: string })?.query).toBe(
+        "What are the discharge instructions?"
+      );
+      expect((searchReq?.body as { searchMode?: string })?.searchMode).toBe("hybrid");
+    } finally {
+      globalThis.fetch = originalFetch;
+      await client.close();
+      await mcpServer.close();
+      await store.close();
+    }
+  });
 });

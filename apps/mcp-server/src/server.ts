@@ -314,11 +314,13 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
     {
       title: "Switch Active MIT Memory Engine",
       description:
-        "Switches the active memory engine between OpenViking, Hindsight (MIT), and Supermemory (MIT) in embedded local or external self-hosted mode.",
+        "Switches the active memory engine between OpenViking, Hindsight (MIT), and Supermemory (MIT / Cloud API) in embedded local or external mode.",
       inputSchema: {
         engine: MemoryEngineIdSchema,
         mode: MemoryEngineModeSchema.optional().default("embedded"),
         externalUrl: z.string().max(400).optional(),
+        apiKey: z.string().max(400).optional(),
+        namespace: z.string().max(120).optional(),
       },
     },
     async (args) => {
@@ -346,16 +348,23 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
   server.registerTool(
     "test_memory_engine_connection",
     {
-      title: "Test External Self-Hosted Memory Engine",
+      title: "Test External Self-Hosted / Cloud Memory Engine",
       description:
-        "Pings an external self-hosted local Hindsight or Supermemory HTTP endpoint.",
+        "Pings an external Hindsight or Supermemory HTTP/HTTPS endpoint with optional Bearer authentication.",
       inputSchema: {
         externalUrl: z.string().max(400).optional(),
         engine: MemoryEngineIdSchema.optional(),
+        apiKey: z.string().max(400).optional(),
+        namespace: z.string().max(120).optional(),
       },
     },
-    async ({ externalUrl, engine }) => {
-      const res = await store.testMemoryEngineConnection(externalUrl, engine);
+    async ({ externalUrl, engine, apiKey, namespace }) => {
+      const res = await store.testMemoryEngineConnection(
+        externalUrl,
+        engine,
+        apiKey,
+        namespace
+      );
       return { content: [{ type: "text", text: JSON.stringify(res) }] };
     }
   );

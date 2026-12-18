@@ -257,4 +257,63 @@ describe("LocalPersistenceStore Auth & Conversation Persistence", () => {
       reopened.close();
     }
   });
+
+  it("encrypts Supermemory API key with AES-256-GCM and never leaks it in hints or engine config", async () => {
+    const dbPath = await makeDbPath();
+    const store = new LocalPersistenceStore(dbPath, { authSecret: "unit-test-secret" });
+    try {
+      store.saveMemoryEngineCredential({
+        engine: "supermemory",
+        apiKey: "sm_test_secret_api_key_987654",
+        namespace: "clinic_ward_2",
+      });
+      store.saveMemoryEngineConfig({
+        engine: "supermemory",
+        mode: "external_local",
+        externalUrl: "https://api.supermemory.ai",
+        namespace: "clinic_ward_2",
+        apiKey: "sm_test_secret_api_key_987654",
+      });
+
+      const hints = store.getPublicMemoryEngineHints();
+      expect(hints.supermemory?.hasKey).toBe(true);
+      expect(hints.supermemory?.namespace).toBe("clinic_ward_2");
+      expect(JSON.stringify(hints)).not.toContain("sm_test_secret_api_key_987654");
+
+      const memCfg = store.getMemoryEngineConfig();
+      expect(memCfg?.engine).toBe("supermemory");
+      expect(memCfg?.namespace).toBe("clinic_ward_2");
+      expect(JSON.stringify(memCfg)).not.toContain("sm_test_secret_api_key_987654");
+    } finally {
+      store.close();
+    }
+
+    const reopened = new LocalPersistenceStore(dbPath, { authSecret: "unit-test-secret" });
+    try {
+      expect(reopened.getDecryptedMemoryEngineKeys().supermemory).toBe(
+        "sm_test_secret_api_key_987654"
+      );
+
+      reopened.saveActiveAiConfig({
+        provider: "gemini",
+        model: "gemini-3.5-flash-lite",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        temperature: 0.1,
+      });
+    } finally {
+      reopened.close();
+    }
+
+    const restarted = new LocalPersistenceStore(dbPath, { authSecret: "unit-test-secret" });
+    try {
+      expect(restarted.getActiveAiConfig()).toEqual({
+        provider: "gemini",
+        model: "gemini-3.5-flash-lite",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        temperature: 0.1,
+      });
+    } finally {
+      restarted.close();
+    }
+  });
 });

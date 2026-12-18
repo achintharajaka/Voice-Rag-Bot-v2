@@ -1,0 +1,137 @@
+import { describe, expect, it } from "vitest";
+import type { SubsystemHealth } from "@voice-rag/shared";
+import { computeServiceDiagnostics } from "../lib/diagnostics.js";
+import { GUIDE_TOPICS } from "../lib/guide-content.js";
+import { I18N } from "../lib/i18n.js";
+
+function makeHealthySystem(): SubsystemHealth {
+  return {
+    vad: true,
+    whisperSi: "ready",
+    whisperTa: "ready",
+    whisperEn: "ready",
+    nllb: true,
+    ttsSi: true,
+    ttsTa: true,
+    ttsEn: true,
+    ttsVoices: {
+      sin_Sinh: { female: true, male: true },
+      tam_Taml: { female: true, male: true },
+      eng_Latn: { female: true, male: true },
+    },
+    mcp: true,
+    llm: "gemini",
+    llmOk: true,
+    llmProviderConfigured: "gemini",
+    llmDetail: "Verified Gemini gemini-3.5-flash-lite",
+    asrDetail: "All 3 Whisper servers online",
+    memoryEngine: "openviking",
+    memoryEngineMode: "embedded",
+    memoryExternalOk: true,
+    memoryDetail: "Embedded MIT engine active",
+    voiceTransport: "browser_ws",
+    voiceTransportOk: true,
+    voiceTransportDetail: "Browser Studio WS ready",
+    sipBridgeOk: false,
+    pbxRegistered: false,
+    llmModel: "gemini-3.5-flash-lite",
+  };
+}
+
+describe("Web i18n, Guide Encyclopedia & Service Diagnostics", () => {
+  it("provides full English, Sinhala, and Tamil copy and plain-language setup guides", () => {
+    const enKeys = Object.keys(I18N.en).sort();
+    expect(Object.keys(I18N.si).sort()).toEqual(enKeys);
+    expect(Object.keys(I18N.ta).sort()).toEqual(enKeys);
+
+    expect(I18N.si.nav.studio.length).toBeGreaterThan(0);
+    expect(I18N.ta.nav.studio.length).toBeGreaterThan(0);
+
+    const expectedTopics = [
+      "gemini",
+      "ollama",
+      "whisper",
+      "vad",
+      "nllb",
+      "tts",
+      "openviking",
+      "hindsight",
+      "supermemory",
+      "livekit_sip",
+      "asterisk",
+      "freeswitch",
+      "opensips",
+      "security",
+    ];
+    for (const id of expectedTopics) {
+      const topic = GUIDE_TOPICS.find((t) => t.id === id);
+      expect(topic, `Missing guide topic ${id}`).toBeDefined();
+      for (const lang of ["en", "si", "ta"] as const) {
+        expect(topic!.content[lang].title.length).toBeGreaterThan(3);
+        expect(topic!.content[lang].whatIsIt.length).toBeGreaterThan(10);
+        expect(topic!.content[lang].setupSteps.length).toBeGreaterThanOrEqual(1);
+      }
+    }
+  });
+
+  it("shows Ready ONLY when every related tool is verified working", () => {
+    const full = computeServiceDiagnostics(makeHealthySystem(), "en");
+    expect(full.overallStatus).toBe("ok");
+    expect(full.readyCount).toBe(full.totalCount);
+    expect(full.errorCount).toBe(0);
+    expect(full.warnCount).toBe(0);
+
+    // Missing or rejected Gemini API key blocks overall Ready and links to Gemini Info guide
+    const badGemini = computeServiceDiagnostics(
+      {
+        ...makeHealthySystem(),
+        llm: "fallback_nllb",
+        llmOk: false,
+        llmProviderConfigured: "gemini",
+        llmDetail: "Gemini API key rejected (HTTP 401).",
+      },
+      "si"
+    );
+    expect(badGemini.overallStatus).toBe("error");
+    const llmDiag = badGemini.items.find((i) => i.id === "llm");
+    expect(llmDiag?.status).toBe("error");
+    expect(llmDiag?.setupTopic).toBe("gemini");
+    expect(llmDiag?.actionTab).toBe("models");
+
+    // Partial Whisper (English offline) emits warning linking to Whisper setup guide
+    const missingEn = computeServiceDiagnostics(
+      { ...makeHealthySystem(), whisperEn: "offline" },
+      "ta"
+    );
+    expect(missingEn.overallStatus).toBe("warn");
+    const whisperDiag = missingEn.items.find((i) => i.id === "whisper");
+    expect(whisperDiag?.status).toBe("warn");
+    expect(whisperDiag?.setupTopic).toBe("whisper");
+
+    // OpenSIPS / Asterisk / FreeSWITCH offline maps directly to respective Info guides
+    const openSipsDown = computeServiceDiagnostics(
+      {
+        ...makeHealthySystem(),
+        voiceTransport: "opensips",
+        voiceTransportOk: false,
+        sipBridgeOk: false,
+      },
+      "en"
+    );
+    const telDiag = openSipsDown.items.find((i) => i.id === "telephony");
+    expect(telDiag?.status).toBe("error");
+    expect(telDiag?.setupTopic).toBe("opensips");
+
+    const asteriskPartial = computeServiceDiagnostics(
+      {
+        ...makeHealthySystem(),
+        voiceTransport: "asterisk",
+        voiceTransportOk: true,
+        sipBridgeOk: false,
+      },
+      "en"
+    );
+    expect(asteriskPartial.items.find((i) => i.id === "telephony")?.status).toBe("warn");
+    expect(asteriskPartial.items.find((i) => i.id === "telephony")?.setupTopic).toBe("asterisk");
+  });
+});

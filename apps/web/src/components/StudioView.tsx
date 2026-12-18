@@ -1,10 +1,13 @@
 import { useState } from "react";
 import {
+  AlertTriangle,
   ArrowLeftRight,
   BookmarkPlus,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Download,
+  HelpCircle,
   History,
   MessageCircle,
   Mic,
@@ -17,6 +20,8 @@ import {
   Trash2,
   Volume2,
   VolumeX,
+  Wrench,
+  XCircle,
 } from "lucide-react";
 import {
   MEMORY_ENGINE_CATALOG,
@@ -32,8 +37,11 @@ import {
   type MemoryEngineId,
   type ReplyLanguageMode,
   type SubsystemHealth,
+  type UiLanguage,
   type VoiceGender,
 } from "@voice-rag/shared";
+import { computeServiceDiagnostics } from "../lib/diagnostics.js";
+import { getCopy } from "../lib/i18n.js";
 import { AudioVisualizer } from "./AudioVisualizer.js";
 import {
   AnimatedCheckbox,
@@ -53,9 +61,11 @@ import {
   PRESETS_BY_LANG,
   VOICE_PERSONA_LABELS,
   type ConversationTurn,
+  type InfoTopicId,
 } from "../lib/ui-types.js";
 
 interface StudioViewProps {
+  uiLang: UiLanguage;
   connected: boolean;
   theme: "dark" | "light";
   interactionMode: InteractionMode;
@@ -72,6 +82,10 @@ interface StudioViewProps {
   memoryEngine: MemoryEngineId;
   onQuickSwitchProvider: (provider: AiProviderId) => void;
   onOpenModels: () => void;
+  onOpenMemory: () => void;
+  onOpenSetupGuide: (topic: InfoTopicId) => void;
+  onRefreshHealth: () => Promise<void> | void;
+  refreshingHealth?: boolean;
   voiceGender: VoiceGender;
   onChangeVoiceGender: (gender: VoiceGender) => void;
   domain: DomainMode;
@@ -113,6 +127,7 @@ interface StudioViewProps {
 }
 
 export function StudioView({
+  uiLang,
   connected,
   theme,
   interactionMode,
@@ -129,6 +144,10 @@ export function StudioView({
   memoryEngine,
   onQuickSwitchProvider,
   onOpenModels,
+  onOpenMemory,
+  onOpenSetupGuide,
+  onRefreshHealth,
+  refreshingHealth = false,
   voiceGender,
   onChangeVoiceGender,
   domain,
@@ -165,11 +184,22 @@ export function StudioView({
   health,
   lastMetrics,
 }: StudioViewProps) {
+  const copy = getCopy(uiLang);
   const [composeDirection, setComposeDirection] = useState<"forward" | "reply">("forward");
   const [draftText, setDraftText] = useState("");
   const [showMoreOptions, setShowMoreOptions] = useState(false);
+  const [showHealthyDiagnostics, setShowHealthyDiagnostics] = useState(true);
   const [activeReplayId, setActiveReplayId] = useState<string | null>(null);
   const [savedTurnIds, setSavedTurnIds] = useState<Record<string, boolean>>({});
+
+  const diagnostics = computeServiceDiagnostics(health, uiLang);
+  const sortedDiagnostics = [...diagnostics.items].sort((a, b) => {
+    const rank = { error: 0, warn: 1, checking: 2, ok: 3 } as const;
+    return rank[a.status] - rank[b.status];
+  });
+  const visibleDiagnostics = showHealthyDiagnostics
+    ? sortedDiagnostics
+    : sortedDiagnostics.filter((i) => i.status !== "ok");
 
   const isConversation = interactionMode === "conversation";
   const resolvedReplyLang = isConversation
@@ -212,9 +242,7 @@ export function StudioView({
         <div>
           <h1 className="page-title">Voice RAG Bot</h1>
           <p className="page-subtitle">
-            {isConversation
-              ? "Two-way spoken AI conversation in Sinhala, Tamil, and English with instant interrupt and RAG memory."
-              : "Instant Sinhala, Tamil, and English voice translation grounded in your local knowledge and memory."}
+            {isConversation ? copy.studio.modeConvHint : copy.studio.modeTransHint}
           </p>
         </div>
 
@@ -222,7 +250,7 @@ export function StudioView({
           {/* Transition 08: Avatar Group Hover */}
           <div
             className="avatar-group"
-            title={`Active voices: ${getLangShort(speakerRole)} and ${targetPersona.person}`}
+            title={`${getLangShort(speakerRole)} / ${targetPersona.person}`}
           >
             <span className="avatar-group-chip">{getLangShort(speakerRole)}</span>
             <span className="avatar-group-chip">{targetPersona.person.slice(0, 1)}</span>
@@ -241,10 +269,129 @@ export function StudioView({
             <span key={String(showMoreOptions)} className="icon-swap">
               {showMoreOptions ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
             </span>
-            Session Details
+            {copy.studio.subsystemsTitle}
           </button>
         </div>
       </div>
+
+      {/* Live Service Health & Setup Diagnostics (Ready ONLY when verified) */}
+      <section className="m3-card diag-card" aria-label={copy.diagnostics.title}>
+        <div className="card-header-row">
+          <div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <h2 className="section-heading">{copy.diagnostics.title}</h2>
+              <span
+                className={`m3-badge ${
+                  diagnostics.overallStatus === "ok"
+                    ? "ok"
+                    : diagnostics.overallStatus === "warn"
+                      ? "warn"
+                      : diagnostics.overallStatus === "error"
+                        ? "err"
+                        : ""
+                }`}
+              >
+                {diagnostics.overallStatus === "ok" ? (
+                  <CheckCircle2 size={14} />
+                ) : diagnostics.overallStatus === "error" ? (
+                  <XCircle size={14} />
+                ) : (
+                  <AlertTriangle size={14} />
+                )}
+                {diagnostics.overallLabel} ({diagnostics.readyCount}/{diagnostics.totalCount})
+              </span>
+            </div>
+            <p className="section-caption" style={{ marginTop: 3 }}>
+              {copy.diagnostics.subtitle}
+            </p>
+          </div>
+
+          <div className="chips-row">
+            <button
+              type="button"
+              className="m3-btn"
+              onClick={() => setShowHealthyDiagnostics((v) => !v)}
+            >
+              {showHealthyDiagnostics
+                ? copy.diagnostics.hideHealthyBtn
+                : copy.diagnostics.showAllBtn}
+            </button>
+            <button
+              type="button"
+              className="m3-btn tonal"
+              disabled={refreshingHealth}
+              onClick={() => void onRefreshHealth()}
+            >
+              <RefreshCw size={14} /> {copy.diagnostics.refreshBtn}
+            </button>
+          </div>
+        </div>
+
+        <div className="diag-grid">
+          {(visibleDiagnostics.length > 0 ? visibleDiagnostics : sortedDiagnostics).map((item) => (
+            <div key={item.id} className={`diag-item ${item.status}`}>
+              <div className="diag-item-header">
+                <span className="diag-item-title">{item.label}</span>
+                <span
+                  className={`m3-badge ${
+                    item.status === "ok"
+                      ? "ok"
+                      : item.status === "warn"
+                        ? "warn"
+                        : item.status === "error"
+                          ? "err"
+                          : ""
+                  }`}
+                >
+                  {item.status === "ok" ? (
+                    <CheckCircle2 size={12} />
+                  ) : item.status === "error" ? (
+                    <XCircle size={12} />
+                  ) : (
+                    <AlertTriangle size={12} />
+                  )}
+                  {item.statusBadge}
+                </span>
+              </div>
+
+              <div className="diag-item-detail">{item.detail}</div>
+
+              {item.status !== "ok" && item.status !== "checking" && (
+                <div className="diag-item-actions">
+                  <button
+                    type="button"
+                    className="m3-btn filled"
+                    style={{ minHeight: 30, padding: "0 11px", fontSize: "0.78rem" }}
+                    onClick={() => onOpenSetupGuide(item.setupTopic)}
+                  >
+                    <HelpCircle size={13} /> {copy.diagnostics.setupGuideBtn}
+                  </button>
+                  {item.actionTab === "models" && (
+                    <button
+                      type="button"
+                      className="m3-btn tonal"
+                      style={{ minHeight: 30, padding: "0 11px", fontSize: "0.78rem" }}
+                      onClick={onOpenModels}
+                    >
+                      <Wrench size={13} /> {copy.diagnostics.fixInModelsBtn}
+                    </button>
+                  )}
+                  {item.actionTab === "memory" && (
+                    <button
+                      type="button"
+                      className="m3-btn tonal"
+                      style={{ minHeight: 30, padding: "0 11px", fontSize: "0.78rem" }}
+                      onClick={onOpenMemory}
+                    >
+                      <Wrench size={13} /> {copy.diagnostics.fixInMemoryBtn}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </section>
 
       <div className="studio-grid">
         {/* Left Region: Mode Switcher, Language Controls & Visualizer */}
@@ -258,7 +405,7 @@ export function StudioView({
                   onClick={() => onChangeInteractionMode("conversation")}
                 >
                   <MessageCircle size={14} style={{ verticalAlign: "middle", marginRight: 5 }} />
-                  Conversation
+                  {copy.studio.modeConversation}
                 </button>
                 <button
                   type="button"
@@ -266,7 +413,7 @@ export function StudioView({
                   onClick={() => onChangeInteractionMode("translate")}
                 >
                   <ArrowLeftRight size={14} style={{ verticalAlign: "middle", marginRight: 5 }} />
-                  Translator
+                  {copy.studio.modeTranslator}
                 </button>
               </div>
               <span className="m3-badge primary">{activeEnginePreset.label}</span>
@@ -290,15 +437,17 @@ export function StudioView({
                 <div className="chips-row">
                   <select
                     className="m3-select"
-                    aria-label="AI reply language"
+                    aria-label={copy.studio.replyLang}
                     style={{ width: "auto", minWidth: 152, borderRadius: 9999, padding: "6px 12px" }}
                     value={replyLangMode}
                     onChange={(e) => onChangeReplyLangMode(e.target.value as ReplyLanguageMode)}
                   >
-                    <option value="auto">AI Replies: Same ({getLangNative(speakerRole)})</option>
+                    <option value="auto">
+                      {copy.studio.replyLang}: {getLangNative(speakerRole)}
+                    </option>
                     {LANG_OPTIONS.map((l) => (
                       <option key={l.code} value={l.code}>
-                        AI Replies: {l.native}
+                        {copy.studio.replyLang}: {l.native}
                       </option>
                     ))}
                   </select>
@@ -363,55 +512,59 @@ export function StudioView({
               </div>
 
               <div className="m3-field">
-                <label>Voice Model</label>
+                <label>{copy.studio.voiceLabel}</label>
                 <select
                   className="m3-select"
                   value={voiceGender}
                   onChange={(e) => onChangeVoiceGender(e.target.value as VoiceGender)}
                 >
-                  <option value="female">{VOICE_PERSONA_LABELS[resolvedReplyLang].female.full}</option>
-                  <option value="male">{VOICE_PERSONA_LABELS[resolvedReplyLang].male.full}</option>
+                  <option value="female">
+                    {copy.studio.femaleLabel} — {VOICE_PERSONA_LABELS[resolvedReplyLang].female.person}
+                  </option>
+                  <option value="male">
+                    {copy.studio.maleLabel} — {VOICE_PERSONA_LABELS[resolvedReplyLang].male.person}
+                  </option>
                 </select>
               </div>
             </div>
 
             <div className="three-col-fields">
               <div className="m3-field">
-                <label>Domain</label>
+                <label>{copy.studio.domainLabel}</label>
                 <select
                   className="m3-select"
                   value={domain}
                   onChange={(e) => onChangeDomain(e.target.value as DomainMode)}
                 >
-                  <option value="medical">Medical (OPD)</option>
-                  <option value="legal">Legal (Court)</option>
-                  <option value="civic">Civic (GN)</option>
-                  <option value="general">General</option>
+                  <option value="medical">{copy.studio.domains.medical}</option>
+                  <option value="legal">{copy.studio.domains.legal}</option>
+                  <option value="civic">{copy.studio.domains.civic}</option>
+                  <option value="general">{copy.studio.domains.general}</option>
                 </select>
               </div>
 
               <div className="m3-field">
-                <label>Dialect</label>
+                <label>{copy.studio.dialectLabel}</label>
                 <select
                   className="m3-select"
                   value={dialect}
                   onChange={(e) => onChangeDialect(e.target.value as DialectHint)}
                 >
-                  <option value="jaffna_ta">Jaffna Tamil</option>
-                  <option value="upcountry">Up-Country</option>
-                  <option value="standard">Standard</option>
+                  <option value="jaffna_ta">{copy.studio.dialects.jaffna}</option>
+                  <option value="upcountry">{copy.studio.dialects.upcountry}</option>
+                  <option value="standard">{copy.studio.dialects.standard}</option>
                 </select>
               </div>
 
               <div className="m3-field">
-                <label>Routing</label>
+                <label>{copy.studio.spokenLang}</label>
                 <select
                   className="m3-select"
                   value={channelMode}
                   onChange={(e) => onChangeChannelMode(e.target.value as ChannelMode)}
                 >
-                  <option value="dual">Dual Manual</option>
-                  <option value="auto">Auto Detect</option>
+                  <option value="dual">{copy.studio.lockedBtn}</option>
+                  <option value="auto">{copy.studio.autoDetectBtn}</option>
                 </select>
               </div>
             </div>
@@ -421,31 +574,30 @@ export function StudioView({
                 <span key={String(ttsEnabled)} className="icon-swap">
                   {ttsEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
                 </span>
-                <TextSwap text={ttsEnabled ? "TTS Active" : "TTS Muted"} />
+                <TextSwap text={ttsEnabled ? copy.studio.ttsOn : copy.studio.ttsMuted} />
               </button>
 
               <AnimatedCheckbox
                 checked={autoLearnEnabled}
                 onChange={() => onToggleAutoLearn()}
-                label="Auto-Update Memory"
+                label={copy.account.autoMemoryTitle}
               />
 
               <button
                 type="button"
                 className="m3-btn"
                 onClick={onToggleHalfDuplex}
-                title="When Interruptible is active, speaking stops AI playback immediately. Turn on Echo Guard if using loud external speakers without headphones."
               >
-                <TextSwap text={halfDuplexGuard ? "Echo Guard On" : "Interruptible (Barge-In)"} />
+                <TextSwap text={halfDuplexGuard ? copy.studio.echoGuardOn : copy.studio.fullDuplex} />
               </button>
 
               <button
                 type="button"
                 className="m3-btn danger"
                 onClick={onPurgeSession}
-                title="Clear active session turns"
+                title={copy.studio.clearBtn}
               >
-                <Trash2 size={14} /> Clear Chat
+                <Trash2 size={14} /> {copy.studio.clearBtn}
               </button>
             </div>
           </section>
@@ -477,11 +629,11 @@ export function StudioView({
                       text={
                         micActive
                           ? isConversation
-                            ? "End Conversation"
-                            : "Stop Listening"
+                            ? copy.studio.stopConvBtn
+                            : copy.studio.stopMicBtn
                           : isConversation
-                            ? `Start Conversation (${getLangNative(speakerRole)} -> ${getLangNative(resolvedReplyLang)})`
-                            : `Speak Now (${getLangShort(speakerRole)} to ${getLangShort(targetLang)})`
+                            ? `${copy.studio.startConvBtn} (${getLangNative(speakerRole)} -> ${getLangNative(resolvedReplyLang)})`
+                            : `${copy.studio.speakNowBtn} (${getLangShort(speakerRole)} -> ${getLangShort(targetLang)})`
                       }
                     />
                   </button>
@@ -636,14 +788,14 @@ export function StudioView({
                   onChange={setDraftText}
                   placeholder={
                     isConversation
-                      ? `Type or speak in ${getLangNative(composeSrc)} — AI answers in ${getLangNative(composeTgt)}`
-                      : `Type in ${getLangNative(composeSrc)} to translate into ${getLangNative(composeTgt)}`
+                      ? `${copy.studio.composePlaceholderConv} (${getLangNative(composeSrc)} -> ${getLangNative(composeTgt)})`
+                      : `${copy.studio.composePlaceholderTrans} (${getLangNative(composeSrc)} -> ${getLangNative(composeTgt)})`
                   }
                   ariaLabel="Utterance text"
                 />
               </div>
               <button type="submit" className="m3-btn filled" disabled={!connected}>
-                <Send size={15} /> {isConversation ? "Send Message" : "Send Text"}
+                <Send size={15} /> {isConversation ? copy.studio.sendMessageBtn : copy.studio.sendTextBtn}
               </button>
             </form>
 
@@ -671,13 +823,13 @@ export function StudioView({
                   <div className="m3-section-block" style={{ color: "var(--md-on-surface-variant)" }}>
                     <div style={{ fontWeight: 700, color: "var(--md-on-surface)" }}>
                       {isConversation
-                        ? "Ready for Two-Person Sinhala, Tamil, and English Voice Chat"
-                        : "Ready for Sinhala, Tamil, and English Voice Translation"}
+                        ? copy.studio.emptyConvTitle
+                        : copy.studio.emptyTransTitle}
                     </div>
                     <div style={{ fontSize: "0.86rem" }}>
                       {isConversation
-                        ? "Tap Start Conversation and speak naturally. Interrupt anytime while the AI is talking — it stops and listens right away."
-                        : "Press Speak Now, type text above, or pick a phrase. Uploaded PDFs, Excel files, CSVs, schemas, SQLite databases, and memories ground responses."}
+                        ? copy.studio.emptyConvDesc
+                        : copy.studio.emptyTransDesc}
                     </div>
                   </div>
                 ) : (
@@ -687,7 +839,9 @@ export function StudioView({
                       <article key={t.turnId} className="turn-pair">
                         <div className="turn-bubble-user">
                           <div className="turn-bubble-label">
-                            <span>User ({getLangNative(t.srcLang)})</span>
+                            <span>
+                              {copy.studio.userSpeaker} ({getLangNative(t.srcLang)})
+                            </span>
                             <div className="chips-row">
                               <span className="mono num-pop">
                                 {(t.confidence * 100).toFixed(0)}% conf
@@ -702,10 +856,10 @@ export function StudioView({
                                 onClick={() =>
                                   handleReplay(`${t.turnId}:q`, t.sourceText, t.srcLang)
                                 }
-                                title={`Speak question in ${getLangNative(t.srcLang)}`}
-                                aria-label={`Speak question in ${getLangNative(t.srcLang)}`}
+                                title={`${copy.studio.speakAction} (${getLangNative(t.srcLang)})`}
+                                aria-label={`${copy.studio.speakAction} (${getLangNative(t.srcLang)})`}
                               >
-                                <Volume2 size={13} /> Speak
+                                <Volume2 size={13} /> {copy.studio.speakAction}
                               </button>
                             </div>
                           </div>
@@ -715,20 +869,24 @@ export function StudioView({
                         <div className="turn-bubble-ai">
                           <div className="turn-bubble-label ai">
                             <span>
-                              {t.interactionMode === "conversation" ? "Bot Reply" : "Translation"}{" "}
+                              {t.interactionMode === "conversation"
+                                ? copy.studio.botReply
+                                : copy.studio.translationLabel}{" "}
                               {getLangNative(t.tgtLang)} (
                               {VOICE_PERSONA_LABELS[t.tgtLang][voiceGender].person})
                             </span>
                             <div className="chips-row">
                               {t.interrupted ? (
-                                <span className="m3-badge">Interrupted</span>
+                                <span className="m3-badge">{copy.studio.interrupted}</span>
                               ) : t.metrics ? (
                                 <span className="m3-badge ok mono num-pop">
                                   {t.metrics.providerUsed ?? "local"} {t.metrics.ttfaMs}ms
                                 </span>
                               ) : (
                                 <span className="m3-badge shimmer-text">
-                                  {t.interactionMode === "conversation" ? "Thinking" : "Refining"}
+                                  {t.interactionMode === "conversation"
+                                    ? copy.studio.thinking
+                                    : copy.studio.refining}
                                 </span>
                               )}
                               <button
@@ -741,20 +899,20 @@ export function StudioView({
                                 onClick={() =>
                                   handleReplay(`${t.turnId}:a`, t.targetText, t.tgtLang)
                                 }
-                                title={`Speak reply in ${getLangNative(t.tgtLang)}`}
-                                aria-label={`Speak reply in ${getLangNative(t.tgtLang)}`}
+                                title={`${copy.studio.speakAction} (${getLangNative(t.tgtLang)})`}
+                                aria-label={`${copy.studio.speakAction} (${getLangNative(t.tgtLang)})`}
                               >
-                                <Volume2 size={13} /> Speak
+                                <Volume2 size={13} /> {copy.studio.speakAction}
                               </button>
                               <button
                                 type="button"
                                 className={`m3-btn save-pop ${saved ? "saved" : ""}`}
                                 style={{ minHeight: 28, padding: "0 10px", fontSize: "0.78rem" }}
                                 onClick={() => void handleBookmarkTurn(t)}
-                                title="Save turn to OpenViking memory"
+                                title={copy.studio.saveMemoryAction}
                               >
                                 <BookmarkPlus size={13} />
-                                {saved ? "Saved" : "Save Memory"}
+                                {saved ? copy.studio.savedAction : copy.studio.saveMemoryAction}
                               </button>
                             </div>
                           </div>
@@ -766,10 +924,10 @@ export function StudioView({
                           >
                             {t.targetText ||
                               (t.interrupted
-                                ? "Interrupted by user."
+                                ? copy.studio.interruptedText
                                 : t.interactionMode === "conversation"
-                                  ? "Preparing spoken response"
-                                  : "Refining translation")}
+                                  ? copy.studio.preparingReply
+                                  : copy.studio.refiningTranslation)}
                           </div>
 
                           {t.baselineDraft && t.baselineDraft !== t.targetText && (
