@@ -214,6 +214,15 @@ export class LlmRefinementEngine {
   private defaultConfig: AiRuntimeConfig;
   private savedKeys: Partial<Record<AiProviderId, string>>;
   private savedBaseUrls: Partial<Record<AiProviderId, string>>;
+  private lastHealthCache: {
+    provider: AiProviderId;
+    model: string;
+    keyMarker: string;
+    ok: boolean;
+    detail: string;
+    checkedAt: number;
+  } | null = null;
+  private lastRuntimeError: string | null = null;
   public activeMode: AiProviderId | "fallback_nllb" = "fallback_nllb";
 
   constructor(params: {
@@ -260,6 +269,20 @@ export class LlmRefinementEngine {
         PROVIDER_CATALOG[config.provider].defaultBaseUrl,
       temperature: config.temperature ?? 0.1,
     };
+    this.lastHealthCache = null;
+    this.lastRuntimeError = null;
+  }
+
+  setSavedProviderKey(provider: AiProviderId, apiKey: string, baseUrl?: string): void {
+    const cleanKey = apiKey.trim();
+    if (cleanKey) {
+      this.savedKeys[provider] = cleanKey;
+    }
+    if (baseUrl?.trim()) {
+      this.savedBaseUrls[provider] = baseUrl.trim();
+    }
+    this.lastHealthCache = null;
+    this.lastRuntimeError = null;
   }
 
   getPublicSettings() {
@@ -301,35 +324,146 @@ export class LlmRefinementEngine {
     };
   }
 
-  async refreshHealth(): Promise<AiProviderId | "fallback_nllb"> {
+  async getDetailedHealth(): Promise<{
+    mode: AiProviderId | "fallback_nllb";
+    configuredProvider: AiProviderId;
+    ok: boolean;
+    detail: string;
+  }> {
     const cfg = this.defaultConfig;
+    const preset = PROVIDER_CATALOG[cfg.provider];
     if (cfg.provider === "local_nllb") {
       this.activeMode = "local_nllb";
-      return this.activeMode;
+      return {
+        mode: "local_nllb",
+        configuredProvider: "local_nllb",
+        ok: true,
+        detail: "Offline ONNX NLLB-200 mode active",
+      };
     }
 
-    if (!PROVIDER_CATALOG[cfg.provider].isLocal) {
-      this.activeMode = cfg.apiKey ? cfg.provider : "fallback_nllb";
-      return this.activeMode;
+    if (!preset.isLocal) {
+      if (!cfg.apiKey) {
+        this.activeMode = "fallback_nllb";
+        return {
+          mode: "fallback_nllb",
+          configuredProvider: cfg.provider,
+          ok: false,
+          detail: `${preset.label} API key is missing`,
+        };
+      }
+
+      if (this.lastRuntimeError) {
+        this.activeMode = "fallback_nllb";
+        return {
+          mode: "fallback_nllb",
+          configuredProvider: cfg.provider,
+          ok: false,
+          detail: this.lastRuntimeError,
+        };
+      }
+
+      const keyMarker = `${cfg.apiKey.slice(0, 4)}:${cfg.apiKey.length}`;
+      const now = Date.now();
+      if (
+        this.lastHealthCache &&
+        this.lastHealthCache.provider === cfg.provider &&
+        this.lastHealthCache.model === cfg.model &&
+        this.lastHealthCache.keyMarker === keyMarker &&
+        now - this.lastHealthCache.checkedAt < 45_000
+      ) {
+        this.activeMode = this.lastHealthCache.ok ? cfg.provider : "fallback_nllb";
+        return {
+          mode: this.activeMode,
+          configuredProvider: cfg.provider,
+          ok: this.lastHealthCache.ok,
+          detail: this.lastHealthCache.detail,
+        };
+      }
+
+      const res = await this.verifyRemoteCredential({
+        provider: cfg.provider,
+        apiKey: cfg.apiKey,
+        baseUrl: cfg.baseUrl,
+        model: cfg.model,
+      });
+      const detail = res.ok
+        ? `${preset.label} (${cfg.model}) verified`
+        : res.error ?? `${preset.label} verification failed`;
+      this.lastHealthCache = {
+        provider: cfg.provider,
+        model: cfg.model,
+        keyMarker,
+        ok: res.ok,
+        detail,
+        checkedAt: now,
+      };
+      this.activeMode = res.ok ? cfg.provider : "fallback_nllb";
+      return {
+        mode: this.activeMode,
+        configuredProvider: cfg.provider,
+        ok: res.ok,
+        detail,
+      };
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 800);
+    const timer = setTimeout(() => controller.abort(), 900);
     try {
       const base = (
         cfg.baseUrl ??
-        PROVIDER_CATALOG[cfg.provider].defaultBaseUrl ??
+        preset.defaultBaseUrl ??
         "http://127.0.0.1:11434"
       ).replace(/\/$/, "");
       const url = cfg.provider === "ollama" ? `${base}/api/tags` : `${base}/health`;
       const res = await fetch(url, { signal: controller.signal });
-      this.activeMode = res.ok ? cfg.provider : "fallback_nllb";
+      if (!res.ok) {
+        this.activeMode = "fallback_nllb";
+        return {
+          mode: "fallback_nllb",
+          configuredProvider: cfg.provider,
+          ok: false,
+          detail: `${preset.label} HTTP ${res.status}`,
+        };
+      }
+      if (cfg.provider === "ollama") {
+        const json = (await res.json().catch(() => ({}))) as {
+          models?: { name: string }[];
+        };
+        const names = (json.models ?? []).map((m) => m.name);
+        if (names.length === 0 || !names.some((n) => n === cfg.model || n.startsWith(`${cfg.model}:`))) {
+          this.activeMode = "fallback_nllb";
+          return {
+            mode: "fallback_nllb",
+            configuredProvider: cfg.provider,
+            ok: false,
+            detail: `Ollama running, but model "${cfg.model}" is not pulled yet (run ollama pull ${cfg.model})`,
+          };
+        }
+      }
+      this.activeMode = cfg.provider;
+      return {
+        mode: cfg.provider,
+        configuredProvider: cfg.provider,
+        ok: true,
+        detail: `${preset.label} (${cfg.model}) online`,
+      };
     } catch {
       this.activeMode = "fallback_nllb";
+      return {
+        mode: "fallback_nllb",
+        configuredProvider: cfg.provider,
+        ok: false,
+        detail: `${preset.label} is not running (${cfg.baseUrl ?? preset.defaultBaseUrl})`,
+      };
     } finally {
       clearTimeout(timer);
     }
-    return this.activeMode;
+  }
+
+  async refreshHealth(): Promise<AiProviderId | "fallback_nllb"> {
+    const detailed = await this.getDetailedHealth();
+    return detailed.mode;
   }
 
   async fetchProviderModels(input: {
@@ -379,13 +513,15 @@ export class LlmRefinementEngine {
 
         do {
           const params = new URLSearchParams({
-            key: effectiveKey!,
             pageSize: "1000",
           });
           if (pageToken) params.set("pageToken", pageToken);
 
           const url = `${effectiveBase}/models?${params.toString()}`;
-          const res = await fetch(url, { signal: controller.signal });
+          const res = await fetch(url, {
+            headers: { "x-goog-api-key": effectiveKey! },
+            signal: controller.signal,
+          });
           if (!res.ok) {
             const errText = await res.text().catch(() => "");
             throw new Error(`Gemini HTTP ${res.status}${errText ? `: ${errText.slice(0, 180)}` : ""}`);
@@ -403,11 +539,24 @@ export class LlmRefinementEngine {
           pages++;
         } while (pageToken && pages < 10);
 
-        const unique = Array.from(new Set(collected)).sort((a, b) =>
-          b.localeCompare(a, undefined, { numeric: true, sensitivity: "base" })
+        const rawUnique = Array.from(new Set(collected));
+        const textChat = rawUnique.filter(
+          (n) =>
+            n.startsWith("gemini-") &&
+            !/(?:-tts|-image|-robotics|-computer-use|-transcribe|^gemini-nano-banana|^gemini-omni)/i.test(
+              n
+            )
         );
+        const pool = textChat.length > 0 ? textChat : rawUnique;
+        const sorted = [...pool].sort((a, b) => {
+          const aVer = /^gemini-\d/i.test(a);
+          const bVer = /^gemini-\d/i.test(b);
+          if (aVer && !bVer) return -1;
+          if (!aVer && bVer) return 1;
+          return b.localeCompare(a, undefined, { numeric: true, sensitivity: "base" });
+        });
         return {
-          models: unique.length > 0 ? unique : preset.defaultModels,
+          models: sorted.length > 0 ? sorted : preset.defaultModels,
           live: true,
         };
       }
@@ -458,6 +607,86 @@ export class LlmRefinementEngine {
       return {
         models: preset.defaultModels,
         live: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async verifyRemoteCredential(input: {
+    provider: AiProviderId;
+    apiKey?: string;
+    baseUrl?: string;
+    model?: string;
+  }): Promise<{ ok: boolean; status?: number; error?: string }> {
+    const preset = PROVIDER_CATALOG[input.provider];
+    if (!preset.requiresApiKey) return { ok: true };
+
+    const effectiveKey = input.apiKey?.trim() || this.savedKeys[input.provider];
+    if (!effectiveKey) {
+      return { ok: false, status: 400, error: "API key is required." };
+    }
+
+    const effectiveBase = (
+      input.baseUrl?.trim() ||
+      this.savedBaseUrls[input.provider] ||
+      preset.defaultBaseUrl ||
+      ""
+    ).replace(/\/$/, "");
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      let res: Response;
+      if (input.provider === "gemini") {
+        const cleanModel = input.model?.trim();
+        if (cleanModel && effectiveBase.includes("generativelanguage.googleapis.com")) {
+          const modelPath = cleanModel.startsWith("models/")
+            ? cleanModel
+            : `models/${cleanModel}`;
+          res = await fetch(`${effectiveBase}/${modelPath}:countTokens`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": effectiveKey,
+            },
+            signal: controller.signal,
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [{ text: "hi" }] }],
+            }),
+          });
+        } else {
+          res = await fetch(`${effectiveBase}/models?pageSize=5`, {
+            headers: { "x-goog-api-key": effectiveKey },
+            signal: controller.signal,
+          });
+        }
+      } else if (input.provider === "claude") {
+        res = await fetch(`${effectiveBase}/models?limit=5`, {
+          headers: {
+            "x-api-key": effectiveKey,
+            "anthropic-version": "2023-06-01",
+          },
+          signal: controller.signal,
+        });
+      } else {
+        res = await fetch(`${effectiveBase}/models`, {
+          headers: { Authorization: `Bearer ${effectiveKey}` },
+          signal: controller.signal,
+        });
+      }
+
+      if (res.ok) return { ok: true, status: res.status };
+      const errText = await res.text().catch(() => "");
+      return {
+        ok: false,
+        status: res.status,
+        error: `${preset.label} HTTP ${res.status}${errText ? `: ${errText.slice(0, 180)}` : ""}`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
         error: err instanceof Error ? err.message : String(err),
       };
     } finally {
@@ -516,7 +745,7 @@ export class LlmRefinementEngine {
     let accumulated = "";
 
     const effectiveTimeoutMs = isRemote
-      ? Math.max(this.firstTokenTimeoutMs, 6000)
+      ? Math.max(this.firstTokenTimeoutMs, 10000)
       : this.firstTokenTimeoutMs;
 
     const firstTokenTimer = setTimeout(() => {
@@ -545,6 +774,7 @@ export class LlmRefinementEngine {
           clearTimeout(firstTokenTimer);
           firstTokenMs = Math.round(performance.now() - start);
           this.activeMode = cfg.provider;
+          this.lastRuntimeError = null;
         }
 
         const cleaned = stripTtsMarkdownArtifacts(rawChunk, accumulated.length === 0);
@@ -579,6 +809,9 @@ export class LlmRefinementEngine {
         err instanceof Error && err.message.includes("LLM_FIRST_TOKEN_TIMEOUT");
       if (!isTimeout) {
         this.activeMode = "fallback_nllb";
+        this.lastRuntimeError =
+          err instanceof Error ? err.message.slice(0, 180) : String(err).slice(0, 180);
+        this.lastHealthCache = null;
       }
       yield req.nllbDraft;
       return {
@@ -682,7 +915,7 @@ export class LlmRefinementEngine {
     let accumulated = "";
 
     const effectiveTimeoutMs = isRemote
-      ? Math.max(this.firstTokenTimeoutMs, 8000)
+      ? Math.max(this.firstTokenTimeoutMs, 10000)
       : Math.max(this.firstTokenTimeoutMs, 4500);
 
     const firstTokenTimer = setTimeout(() => {
@@ -713,6 +946,7 @@ export class LlmRefinementEngine {
           clearTimeout(firstTokenTimer);
           firstTokenMs = Math.round(performance.now() - start);
           this.activeMode = effectiveCfg.provider;
+          this.lastRuntimeError = null;
         }
 
         const cleaned = stripTtsMarkdownArtifacts(
@@ -754,6 +988,9 @@ export class LlmRefinementEngine {
         err instanceof Error && err.message.includes("LLM_FIRST_TOKEN_TIMEOUT");
       if (!isTimeout) {
         this.activeMode = "fallback_nllb";
+        this.lastRuntimeError =
+          err instanceof Error ? err.message.slice(0, 180) : String(err).slice(0, 180);
+        this.lastHealthCache = null;
       }
       const offlineText = await buildOfflineReply();
       yield offlineText;
@@ -849,13 +1086,10 @@ export class LlmRefinementEngine {
       cfg.baseUrl || "https://generativelanguage.googleapis.com/v1beta"
     ).replace(/\/$/, "");
     const modelPath = cfg.model.startsWith("models/") ? cfg.model : `models/${cfg.model}`;
-    const url = `${base}/${modelPath}:streamGenerateContent?alt=sse&key=${encodeURIComponent(cfg.apiKey!)}`;
+    const url = `${base}/${modelPath}:streamGenerateContent?alt=sse`;
 
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal,
-      body: JSON.stringify({
+    const buildBody = (includeThinkingZero: boolean) =>
+      JSON.stringify({
         systemInstruction: { parts: [{ text: payload.systemPrompt }] },
         contents: payload.messages.map((m) => ({
           role: m.role === "assistant" ? "model" : "user",
@@ -864,11 +1098,42 @@ export class LlmRefinementEngine {
         generationConfig: {
           temperature: cfg.temperature ?? 0.1,
           maxOutputTokens: payload.maxTokens,
+          ...(includeThinkingZero ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
         },
-      }),
+      });
+
+    let response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": cfg.apiKey!,
+      },
+      signal,
+      body: buildBody(true),
     });
+
+    if (response.status === 400) {
+      const errText = await response.text().catch(() => "");
+      if (/thinking/i.test(errText)) {
+        response = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": cfg.apiKey!,
+          },
+          signal,
+          body: buildBody(false),
+        });
+      } else {
+        throw new Error(`Gemini HTTP 400: ${errText.slice(0, 180)}`);
+      }
+    }
+
     if (!response.ok || !response.body) {
-      throw new Error(`Gemini HTTP ${response.status}`);
+      const errText = await response.text().catch(() => "");
+      throw new Error(
+        `Gemini HTTP ${response.status}${errText ? `: ${errText.slice(0, 180)}` : ""}`
+      );
     }
 
     for await (const line of iterateLines(response.body)) {
@@ -876,11 +1141,13 @@ export class LlmRefinementEngine {
       const chunkPayload = line.slice(5).trim();
       if (!chunkPayload || chunkPayload === "[DONE]") continue;
       const parsed = JSON.parse(chunkPayload) as {
-        candidates?: { content?: { parts?: { text?: string }[] } }[];
+        candidates?: {
+          content?: { parts?: { text?: string; thought?: boolean }[] };
+        }[];
       };
       const parts = parsed.candidates?.[0]?.content?.parts ?? [];
       for (const p of parts) {
-        if (p.text) yield p.text;
+        if (p.text && !p.thought) yield p.text;
       }
     }
   }

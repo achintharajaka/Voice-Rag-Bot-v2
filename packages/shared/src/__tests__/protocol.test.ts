@@ -14,6 +14,7 @@ import {
   MemoryEngineRuntimeConfigSchema,
   parseOpenVikingUri,
   sanitizeVoiceOnlyText,
+  UiLanguageSchema,
   VOICE_TRANSPORT_CATALOG,
   VoiceTransportConfigSchema,
 } from "../index.js";
@@ -127,6 +128,9 @@ describe("shared protocol and OpenViking URI utilities", () => {
   it("validates VOICE_TRANSPORT catalog/schemas and enforces voice-only telephony guardrails", () => {
     expect(Object.keys(VOICE_TRANSPORT_CATALOG)).toEqual([
       "livekit",
+      "asterisk",
+      "freeswitch",
+      "opensips",
       "pipecat",
       "jambonz",
       "browser_ws",
@@ -134,6 +138,23 @@ describe("shared protocol and OpenViking URI utilities", () => {
     expect(
       VoiceTransportConfigSchema.parse({ transport: "livekit", sipPort: 5060 }).transport
     ).toBe("livekit");
+    expect(
+      VoiceTransportConfigSchema.parse({ transport: "asterisk", asteriskAudioSocketPort: 9092 })
+        .transport
+    ).toBe("asterisk");
+    expect(
+      VoiceTransportConfigSchema.parse({ transport: "freeswitch", freeswitchEslPort: 8021 })
+        .transport
+    ).toBe("freeswitch");
+    expect(
+      VoiceTransportConfigSchema.parse({
+        transport: "opensips",
+        opensipsMiUrl: "http://127.0.0.1:8888/mi",
+      }).transport
+    ).toBe("opensips");
+    expect(UiLanguageSchema.parse("si")).toBe("si");
+    expect(UiLanguageSchema.parse("ta")).toBe("ta");
+    expect(UiLanguageSchema.parse("en")).toBe("en");
 
     const dirty = [
       "- **Bold point** with [Clinic Info](https://example.com/opd) 🏥😊",

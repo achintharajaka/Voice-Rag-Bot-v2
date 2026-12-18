@@ -790,4 +790,228 @@ describe("Voice Orchestrator pipeline units", () => {
       ws.sentJson.some((e) => e.type === "interrupt_playback" && e.reason === "barge_in")
     ).toBe(true);
   });
+
+  it("routes English ASR to dedicated English server and prevents Sinhala-model ties from stealing Auto Detect", async () => {
+    const { AsrEngine } = await import("../asr/asr-engine.js");
+    const originalFetch = globalThis.fetch;
+    const calledUrls: string[] = [];
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      calledUrls.push(url);
+      if (url.startsWith("http://whisper-si.local")) {
+        return new Response(
+          JSON.stringify({
+            text: "එලොව පව් ආයෝ",
+            segments: [{ avg_logprob: -0.15 }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.startsWith("http://whisper-ta.local")) {
+        return new Response(JSON.stringify({ text: "" }), { status: 200 });
+      }
+      if (url.startsWith("http://whisper-en.local")) {
+        return new Response(
+          JSON.stringify({
+            text: "Hello how are you today?",
+            segments: [{ avg_logprob: -0.1 }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const asr = new AsrEngine(
+        "http://whisper-si.local",
+        "http://whisper-ta.local",
+        "http://whisper-en.local",
+        2000,
+        false
+      );
+
+      // 1. Dual Manual mode with English spoken + Sinhala reply
+      const dualRes = await asr.transcribeUtterance(
+        new Float32Array(1600),
+        "eng_Latn",
+        "sin_Sinh",
+        "dual",
+        "conversation",
+        "sin_Sinh"
+      );
+      expect(dualRes?.srcLang).toBe("eng_Latn");
+      expect(dualRes?.tgtLang).toBe("sin_Sinh");
+      expect(dualRes?.text).toBe("Hello how are you today?");
+      expect(calledUrls).toEqual(["http://whisper-en.local/inference"]);
+
+      // 2. Auto Detect mode with English role prior must select English over clamped Sinhala phonetic tie
+      const autoRes = await asr.transcribeUtterance(
+        new Float32Array(1600),
+        "eng_Latn",
+        "sin_Sinh",
+        "auto",
+        "conversation",
+        "sin_Sinh"
+      );
+      expect(autoRes?.srcLang).toBe("eng_Latn");
+      expect(autoRes?.tgtLang).toBe("sin_Sinh");
+      expect(autoRes?.text).toBe("Hello how are you today?");
+
+      // 3. Dual English must reject Sinhala-script hallucination when dedicated EN endpoint is missing
+      const noEnAsr = new AsrEngine(
+        "http://whisper-si.local",
+        "http://whisper-ta.local",
+        undefined,
+        2000,
+        false
+      );
+      const hallucinated = await noEnAsr.transcribeUtterance(
+        new Float32Array(1600),
+        "eng_Latn",
+        "sin_Sinh",
+        "dual",
+        "conversation",
+        "sin_Sinh"
+      );
+      expect(hallucinated).toBeNull();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("ranks Gemini chat models first and streams via x-goog-api-key with thinkingBudget 0", async () => {
+    const originalFetch = globalThis.fetch;
+    let seenAuthHeader: string | null = null;
+    let seenUrl = "";
+    let seenBody: Record<string, unknown> | undefined;
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      seenUrl = url;
+      const hdrs = new Headers(init?.headers);
+      seenAuthHeader = hdrs.get("x-goog-api-key");
+      seenBody = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+
+      if (url.includes("/models?")) {
+        return new Response(
+          JSON.stringify({
+            models: [
+              { name: "models/nano-banana-pro-preview", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/lyria-4", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/gemini-3.5-flash-lite", supportedGenerationMethods: ["generateContent"] },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      const sse =
+        `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: "internal thought", thought: true }] } }] })}\n\n` +
+        `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: "ආයුබෝවන්!" }] } }] })}\n\n`;
+      return new Response(sse, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const llm = new LlmRefinementEngine({
+        provider: "gemini",
+        model: "gemini-3.5-flash-lite",
+        ollamaHost: "http://127.0.0.1:11434",
+        llamaCppUrl: "http://127.0.0.1:8083",
+        providerApiKeys: { gemini: "AQ.Ab8TestKey123" },
+      });
+
+      const fetched = await llm.fetchProviderModels({ provider: "gemini" });
+      expect(fetched.live).toBe(true);
+      expect(fetched.models[0]).toBe("gemini-3.5-flash-lite");
+      expect(seenAuthHeader).toBe("AQ.Ab8TestKey123");
+      expect(seenUrl).not.toContain("AQ.Ab8TestKey123");
+
+      const controller = new AbortController();
+      const chunks: string[] = [];
+      for await (const ch of llm.streamConversationalReply(
+        {
+          srcLang: "eng_Latn",
+          tgtLang: "sin_Sinh",
+          domain: "general",
+          dialect: "standard",
+          userText: "Hello!",
+          context: {
+            glossary_matches: [],
+            knowledge_matches: [],
+            memory_matches: [],
+            recent_turns: [],
+            semantic_turns: [],
+            retrieval_ms: 1,
+            uris_queried: [],
+          },
+          signal: controller.signal,
+        },
+        false
+      )) {
+        chunks.push(ch);
+      }
+      expect(chunks.join("")).toBe("ආයුබෝවන්!");
+      expect(
+        (seenBody?.generationConfig as { thinkingConfig?: { thinkingBudget?: number } })
+          ?.thinkingConfig?.thinkingBudget
+      ).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("verifies Gemini key & model health accurately before marking LLM ready", async () => {
+    const missingKeyLlm = new LlmRefinementEngine({
+      provider: "gemini",
+      model: "gemini-3.5-flash-lite",
+      ollamaHost: "http://127.0.0.1:11434",
+      llamaCppUrl: "http://127.0.0.1:8083",
+    });
+    const noKeyStatus = await missingKeyLlm.getDetailedHealth();
+    expect(noKeyStatus.ok).toBe(false);
+    expect(noKeyStatus.mode).toBe("fallback_nllb");
+    expect(noKeyStatus.detail).toMatch(/api key/i);
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(JSON.stringify({ error: { message: "Model not found" } }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const badModelLlm = new LlmRefinementEngine({
+        provider: "gemini",
+        model: "gemini-2.5-flash",
+        ollamaHost: "http://127.0.0.1:11434",
+        llamaCppUrl: "http://127.0.0.1:8083",
+        providerApiKeys: { gemini: "AIza-test-invalid" },
+      });
+      const badHealth = await badModelLlm.getDetailedHealth();
+      expect(badHealth.ok).toBe(false);
+      expect(badHealth.mode).toBe("fallback_nllb");
+      expect(badHealth.detail).toContain("404");
+
+      globalThis.fetch = vi.fn(async () => {
+        return new Response(JSON.stringify({ totalTokens: 2 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as typeof fetch;
+      badModelLlm.setSavedProviderKey("gemini", "AIza-test-valid");
+      const okHealth = await badModelLlm.getDetailedHealth();
+      expect(okHealth.ok).toBe(true);
+      expect(okHealth.mode).toBe("gemini");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

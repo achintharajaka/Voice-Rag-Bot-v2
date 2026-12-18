@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookOpenCheck,
   Database,
   Mic,
   Moon,
@@ -31,16 +32,22 @@ import {
   type SavedConversationTurn,
   type ServerControlEvent,
   type SubsystemHealth,
+  type UiLanguage,
   type UserPreferences,
   type VoiceGender,
   type VoiceTransportHealth,
   type VoiceTransportPublicConfig,
 } from "@voice-rag/shared";
+import { AboutInfoView } from "./components/AboutInfoView.js";
 import { AccountModal } from "./components/AccountModal.js";
 import { AuthScreen } from "./components/AuthScreen.js";
 import { BrandIcon } from "./components/BrandIcon.js";
 import { MemoryView } from "./components/MemoryView.js";
-import { ModelsView, type ProviderCredentialHint } from "./components/ModelsView.js";
+import {
+  ModelsView,
+  type MemoryCredentialHint,
+  type ProviderCredentialHint,
+} from "./components/ModelsView.js";
 import {
   ConfettiBurst,
   SkeletonLines,
@@ -48,9 +55,11 @@ import {
 } from "./components/MotionPrimitives.js";
 import { StudioView } from "./components/StudioView.js";
 import { VoiceWebSocketClient, type SessionSettings } from "./lib/audio-client.js";
-import type { AppTab, ConversationTurn } from "./lib/ui-types.js";
+import { getCopy } from "./lib/i18n.js";
+import type { AppTab, ConversationTurn, InfoTopicId } from "./lib/ui-types.js";
 
 const AUTH_TOKEN_KEY = "voicerag.authToken.v1";
+const UI_LANG_KEY = "voicerag.uiLang.v1";
 
 function createUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -170,8 +179,18 @@ export function App() {
   const [initialAuthError, setInitialAuthError] = useState<string | null>(null);
   const [showAccountModal, setShowAccountModal] = useState(false);
 
+  const [uiLanguage, setUiLanguage] = useState<UiLanguage>(() => {
+    const saved = localStorage.getItem(UI_LANG_KEY);
+    return saved === "si" || saved === "ta" ? saved : "en";
+  });
+  const [focusedInfoTopic, setFocusedInfoTopic] = useState<InfoTopicId | null>(null);
   const [activeTab, setActiveTab] = useState<AppTab>("studio");
   const [connected, setConnected] = useState(false);
+
+  useEffect(() => {
+    localStorage.setItem(UI_LANG_KEY, uiLanguage);
+    document.documentElement.lang = uiLanguage;
+  }, [uiLanguage]);
   const [sessionId, setSessionId] = useState<string>(() => createUuid());
   const [savedSessions, setSavedSessions] = useState<ConversationSessionSummary[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
@@ -195,8 +214,14 @@ export function App() {
   const [memoryExternalUrls, setMemoryExternalUrls] = useState<Record<MemoryEngineId, string>>({
     openviking: MEMORY_ENGINE_CATALOG.openviking.defaultExternalUrl,
     hindsight: MEMORY_ENGINE_CATALOG.hindsight.defaultExternalUrl,
-    supermemory: MEMORY_ENGINE_CATALOG.supermemory.defaultExternalUrl,
+    supermemory:
+      MEMORY_ENGINE_CATALOG.supermemory.defaultCloudUrl ??
+      MEMORY_ENGINE_CATALOG.supermemory.defaultExternalUrl,
   });
+  const [memoryNamespace, setMemoryNamespace] = useState("default");
+  const [memoryHints, setMemoryHints] = useState<
+    Partial<Record<MemoryEngineId, MemoryCredentialHint>>
+  >({});
   const [memoryCheckMessage, setMemoryCheckMessage] = useState<string | null>(null);
   const [memoryCheckOk, setMemoryCheckOk] = useState(false);
   const [memoryInsights, setMemoryInsights] = useState<MemoryEngineInsights | null>(null);
@@ -218,6 +243,16 @@ export function App() {
       pbxFallbackExtension: "100",
       pipecatUrl: "ws://127.0.0.1:8765",
       jambonzWsUrl: "ws://127.0.0.1:3001",
+      asteriskAriUrl: "http://127.0.0.1:8088/ari",
+      asteriskAriUsername: "",
+      hasAsteriskAriPassword: false,
+      asteriskAriPasswordHint: "",
+      asteriskAudiosocketPort: 9092,
+      freeswitchEslHost: "127.0.0.1",
+      freeswitchEslPort: 8021,
+      hasFreeswitchEslPassword: false,
+      freeswitchEslPasswordHint: "",
+      opensipsMiUrl: "http://127.0.0.1:8888/mi",
       codecPreference: "opus",
     });
   const [voiceTransportHealth, setVoiceTransportHealth] =
@@ -225,6 +260,7 @@ export function App() {
   const [transportCheckMessage, setTransportCheckMessage] = useState<string | null>(null);
   const [transportCheckOk, setTransportCheckOk] = useState(false);
   const [testingTransport, setTestingTransport] = useState(false);
+  const [refreshingHealth, setRefreshingHealth] = useState(false);
 
   const [micActive, setMicActive] = useState(false);
   const [vadSpeaking, setVadSpeaking] = useState(false);
@@ -496,9 +532,50 @@ export function App() {
       const res = await authFetch("/api/ai/providers");
       if (!res.ok) return;
       const data = (await res.json()) as {
+        active?: {
+          provider: AiProviderId;
+          model: string;
+          baseUrl?: string;
+          hasApiKey?: boolean;
+        };
         hints?: Partial<Record<AiProviderId, ProviderCredentialHint>>;
       };
-      if (data.hints) setProviderHints(data.hints);
+      if (data.hints) {
+        setProviderHints(data.hints);
+        setProviderModelsMap((prev) => {
+          const next = { ...prev };
+          for (const [prov, hint] of Object.entries(data.hints!)) {
+            if (hint?.model && !next[prov as AiProviderId]) {
+              next[prov as AiProviderId] = hint.model;
+            }
+          }
+          if (data.active?.model) {
+            next[data.active.provider] = data.active.model;
+          }
+          return next;
+        });
+        setProviderBaseUrlsMap((prev) => {
+          const next = { ...prev };
+          for (const [prov, hint] of Object.entries(data.hints!)) {
+            if (hint?.baseUrl && !next[prov as AiProviderId]) {
+              next[prov as AiProviderId] = hint.baseUrl;
+            }
+          }
+          return next;
+        });
+      }
+      if (
+        data.active?.provider &&
+        (data.active.hasApiKey || PROVIDER_CATALOG[data.active.provider].isLocal)
+      ) {
+        setAiProvider(data.active.provider);
+        const defaults = PROVIDER_CATALOG[data.active.provider].defaultModels;
+        setAvailableModels(
+          data.active.model && !defaults.includes(data.active.model)
+            ? [data.active.model, ...defaults]
+            : defaults
+        );
+      }
     } catch {
       // ignore offline
     }
@@ -514,7 +591,10 @@ export function App() {
           mode: MemoryEngineMode;
           externalUrl?: string;
           externalUrls?: Record<MemoryEngineId, string>;
+          namespace?: string;
+          hasApiKey?: boolean;
         };
+        hints?: Partial<Record<MemoryEngineId, MemoryCredentialHint>>;
         insights?: MemoryEngineInsights;
       };
       if (data.status) {
@@ -523,6 +603,12 @@ export function App() {
         if (data.status.externalUrls) {
           setMemoryExternalUrls(data.status.externalUrls);
         }
+        if (data.status.namespace) {
+          setMemoryNamespace(data.status.namespace);
+        }
+      }
+      if (data.hints) {
+        setMemoryHints(data.hints);
       }
       if (data.insights) {
         setMemoryInsights(data.insights);
@@ -560,6 +646,9 @@ export function App() {
           };
           if (p) {
             if (p.theme === "light" || p.theme === "dark") setTheme(p.theme);
+            if (p.uiLanguage === "en" || p.uiLanguage === "si" || p.uiLanguage === "ta") {
+              setUiLanguage(p.uiLanguage);
+            }
             if (p.interactionMode) setInteractionMode(p.interactionMode);
             if (p.replyLangMode) setReplyLangMode(p.replyLangMode);
             if (p.speakerRole) setSpeakerRole(p.speakerRole);
@@ -618,6 +707,7 @@ export function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           theme,
+          uiLanguage,
           interactionMode,
           replyLangMode,
           speakerRole,
@@ -639,6 +729,7 @@ export function App() {
     authUser,
     authFetch,
     theme,
+    uiLanguage,
     interactionMode,
     replyLangMode,
     speakerRole,
@@ -653,6 +744,23 @@ export function App() {
     memoryEngine,
   ]);
 
+  const refreshHealth = useCallback(async () => {
+    setRefreshingHealth(true);
+    try {
+      const res = await fetch("/health");
+      if (res.ok) {
+        const data = (await res.json()) as { services?: SubsystemHealth };
+        if (data.services) {
+          setHealth(data.services);
+        }
+      }
+    } catch {
+      // ignore temporary offline errors
+    } finally {
+      setRefreshingHealth(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!authToken || !authUser) return;
     if (activeTab === "memory") {
@@ -663,6 +771,8 @@ export function App() {
       void loadProviderHints();
       void loadMemoryEngineStatus();
       void loadVoiceTransport();
+    } else if (activeTab === "studio" || activeTab === "info") {
+      void refreshHealth();
     }
   }, [
     authToken,
@@ -673,6 +783,7 @@ export function App() {
     loadProviderHints,
     loadMemoryEngineStatus,
     loadVoiceTransport,
+    refreshHealth,
   ]);
 
   const handleServerEvent = useCallback(
@@ -985,7 +1096,11 @@ export function App() {
 
   const handleSelectProvider = (provider: AiProviderId) => {
     setAiProvider(provider);
-    setAvailableModels(PROVIDER_CATALOG[provider].defaultModels);
+    const defaults = PROVIDER_CATALOG[provider].defaultModels;
+    const savedModel = providerModelsMap[provider] || providerHints[provider]?.model;
+    setAvailableModels(
+      savedModel && !defaults.includes(savedModel) ? [savedModel, ...defaults] : defaults
+    );
     setAiCheckMessage(null);
     setAiCheckSuccess(false);
   };
@@ -993,13 +1108,20 @@ export function App() {
   const saveMemoryEngineSelection = async (
     engine: MemoryEngineId,
     mode: MemoryEngineMode,
-    externalUrl: string
+    externalUrl: string,
+    options?: { apiKey?: string; namespace?: string }
   ) => {
     setMemoryCheckMessage(null);
     const res = await authFetch("/api/memory-engine/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ engine, mode, externalUrl }),
+      body: JSON.stringify({
+        engine,
+        mode,
+        externalUrl,
+        namespace: (options?.namespace ?? memoryNamespace).trim() || "default",
+        ...(options?.apiKey ? { apiKey: options.apiKey } : {}),
+      }),
     });
     const data = await res.json().catch(() => ({ message: "Failed to save memory engine" }));
     if (res.ok) {
@@ -1008,10 +1130,19 @@ export function App() {
       if (data.status.externalUrls) {
         setMemoryExternalUrls(data.status.externalUrls);
       }
+      if (data.status.namespace) {
+        setMemoryNamespace(data.status.namespace);
+      }
+      if (data.hints) setMemoryHints(data.hints);
       if (data.insights) setMemoryInsights(data.insights);
       const label = MEMORY_ENGINE_CATALOG[data.status.engine as MemoryEngineId].label;
-      setMemoryCheckOk(true);
-      setMemoryCheckMessage(`Active engine: ${label} (${data.status.mode})`);
+      const connected = Boolean(data.status.externalConnected);
+      setMemoryCheckOk(connected);
+      setMemoryCheckMessage(
+        data.status.mode === "external_local" && !connected
+          ? `Active: ${label} (external check failed — MIT fallback active)`
+          : `Active engine: ${label} (${data.status.mode})`
+      );
       showToast(`Memory engine switched to ${label}`, true);
       clientRef.current?.sendSessionConfig(sessionConfig);
     } else {
@@ -1020,13 +1151,18 @@ export function App() {
     }
   };
 
-  const handleTestMemoryEngine = async () => {
+  const handleTestMemoryEngine = async (pendingApiKey?: string) => {
     setMemoryCheckMessage(null);
     const url = memoryExternalUrls[memoryEngine];
     const res = await authFetch("/api/memory-engine/test", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ engine: memoryEngine, externalUrl: url }),
+      body: JSON.stringify({
+        engine: memoryEngine,
+        externalUrl: url,
+        namespace: memoryNamespace.trim() || "default",
+        ...(pendingApiKey ? { apiKey: pendingApiKey } : {}),
+      }),
     });
     const data = (await res.json().catch(() => ({ ok: false, detail: "Request failed" }))) as {
       ok: boolean;
@@ -1039,6 +1175,8 @@ export function App() {
   const buildTransportPayload = (secrets?: {
     livekitApiSecret?: string;
     pbxSipPassword?: string;
+    asteriskAriPassword?: string;
+    freeswitchEslPassword?: string;
   }) => ({
     transport: voiceTransportConfig.transport,
     livekitUrl: voiceTransportConfig.livekitUrl,
@@ -1052,12 +1190,24 @@ export function App() {
     pbxFallbackExtension: voiceTransportConfig.pbxFallbackExtension,
     pipecatUrl: voiceTransportConfig.pipecatUrl,
     jambonzWsUrl: voiceTransportConfig.jambonzWsUrl,
+    asteriskAriUrl: voiceTransportConfig.asteriskAriUrl,
+    asteriskAriUsername: voiceTransportConfig.asteriskAriUsername,
+    ...(secrets?.asteriskAriPassword ? { asteriskAriPassword: secrets.asteriskAriPassword } : {}),
+    asteriskAudiosocketPort: voiceTransportConfig.asteriskAudiosocketPort,
+    freeswitchEslHost: voiceTransportConfig.freeswitchEslHost,
+    freeswitchEslPort: voiceTransportConfig.freeswitchEslPort,
+    ...(secrets?.freeswitchEslPassword
+      ? { freeswitchEslPassword: secrets.freeswitchEslPassword }
+      : {}),
+    opensipsMiUrl: voiceTransportConfig.opensipsMiUrl,
     codecPreference: voiceTransportConfig.codecPreference,
   });
 
   const handleTestVoiceTransport = async (secrets?: {
     livekitApiSecret?: string;
     pbxSipPassword?: string;
+    asteriskAriPassword?: string;
+    freeswitchEslPassword?: string;
   }) => {
     setTestingTransport(true);
     setTransportCheckMessage(null);
@@ -1079,7 +1229,7 @@ export function App() {
             ? `${data.health.transport} online (${data.health.latencyMs}ms)`
             : data.health.livekit.ok
               ? data.health.sipBridge.detail
-              : data.health.livekit.detail || data.health.sipBridge.detail
+              : data.health.sipBridge.detail || data.health.livekit.detail
         );
       } else {
         setTransportCheckOk(false);
@@ -1093,6 +1243,8 @@ export function App() {
   const handleSaveVoiceTransport = async (secrets?: {
     livekitApiSecret?: string;
     pbxSipPassword?: string;
+    asteriskAriPassword?: string;
+    freeswitchEslPassword?: string;
   }) => {
     setTransportCheckMessage(null);
     const res = await authFetch("/api/voice-transport/config", {
@@ -1177,30 +1329,51 @@ export function App() {
     }
   };
 
-  const handleSaveAiConfig = async (pendingApiKey?: string) => {
+  const handleSaveAiConfig = async (pendingApiKey?: string): Promise<boolean> => {
+    const cleanKey = pendingApiKey?.trim();
     const payload: AiRuntimeConfig = {
       ...activeAiConfig,
-      ...(pendingApiKey ? { apiKey: pendingApiKey } : {}),
+      ...(cleanKey ? { apiKey: cleanKey } : {}),
     };
-    const res = await authFetch("/api/ai/config", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as {
-        hints?: Partial<Record<AiProviderId, ProviderCredentialHint>>;
-      };
-      if (data.hints) setProviderHints(data.hints);
-      clientRef.current?.sendSessionConfig(sessionConfig);
-      const msg = `Activated ${PROVIDER_CATALOG[aiProvider].label} (${activeAiModel})`;
-      setAiCheckSuccess(true);
-      setAiCheckMessage(msg);
-      showToast(msg, true);
-    } else {
-      const errData = await res.json().catch(() => ({ message: "Failed saving config" }));
+    setAiCheckMessage(null);
+    try {
+      const res = await authFetch("/api/ai/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          active?: { provider: AiProviderId; model: string; baseUrl?: string };
+          hints?: Partial<Record<AiProviderId, ProviderCredentialHint>>;
+          verified?: boolean;
+          verificationWarning?: string;
+        };
+        if (data.hints) setProviderHints(data.hints);
+        if (data.active) {
+          setProviderModelsMap((p) => ({ ...p, [data.active!.provider]: data.active!.model }));
+        }
+        clientRef.current?.sendSessionConfig(sessionConfig);
+        const msg =
+          data.verified === false && data.verificationWarning
+            ? `Saved ${PROVIDER_CATALOG[aiProvider].label} (${activeAiModel}) — check: ${data.verificationWarning}`
+            : `Saved & Activated ${PROVIDER_CATALOG[aiProvider].label} (${activeAiModel})`;
+        setAiCheckSuccess(data.verified !== false);
+        setAiCheckMessage(msg);
+        showToast(msg, data.verified !== false);
+        return true;
+      }
+      const errData = await res
+        .json()
+        .catch(() => ({ message: `Failed saving config (HTTP ${res.status})` }));
       setAiCheckSuccess(false);
-      setAiCheckMessage(errData.message ?? "Failed saving config");
+      setAiCheckMessage(errData.message ?? `Failed saving config (HTTP ${res.status})`);
+      return false;
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : "Network error saving API key";
+      setAiCheckSuccess(false);
+      setAiCheckMessage(errMsg);
+      return false;
     }
   };
 
@@ -1440,6 +1613,8 @@ export function App() {
     return (
       <AuthScreen
         theme={theme}
+        uiLang={uiLanguage}
+        onChangeUiLang={setUiLanguage}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
         googleOAuthEnabled={googleOAuthEnabled}
         initialError={initialAuthError}
@@ -1448,13 +1623,14 @@ export function App() {
     );
   }
 
+  const copy = getCopy(uiLanguage);
   const userInitials = getUserInitials(authUser);
 
   return (
     <div className="m3-layout">
       <ConfettiBurst burstKey={confettiKey} />
 
-      {/* Desktop Material Navigation Rail (Zero Sparkle Icons, Zero Pulsing Green Dots) */}
+      {/* Desktop Material Navigation Rail */}
       <aside className="m3-rail" aria-label="Workspace navigation">
         <div className="m3-rail-top">
           <BrandIcon size={38} />
@@ -1467,7 +1643,7 @@ export function App() {
               <span className="m3-rail-pill">
                 <Mic size={19} />
               </span>
-              <span>Studio</span>
+              <span>{copy.nav.studio}</span>
             </button>
 
             <button
@@ -1478,7 +1654,7 @@ export function App() {
               <span className="m3-rail-pill">
                 <SlidersHorizontal size={19} />
               </span>
-              <span>Models</span>
+              <span>{copy.nav.models}</span>
             </button>
 
             <button
@@ -1489,7 +1665,18 @@ export function App() {
               <span className="m3-rail-pill">
                 <Database size={19} />
               </span>
-              <span>Memory</span>
+              <span>{copy.nav.memory}</span>
+            </button>
+
+            <button
+              type="button"
+              className={`m3-rail-item ${activeTab === "info" ? "active" : ""}`}
+              onClick={() => setActiveTab("info")}
+            >
+              <span className="m3-rail-pill">
+                <BookOpenCheck size={19} />
+              </span>
+              <span>{copy.nav.info}</span>
             </button>
           </nav>
         </div>
@@ -1499,22 +1686,22 @@ export function App() {
             type="button"
             className="account-avatar-btn"
             onClick={() => setShowAccountModal(true)}
-            title={`Account: ${authUser.email}`}
-            aria-label="Account and data settings"
+            title={`${copy.nav.accountSettings}: ${authUser.email}`}
+            aria-label={copy.nav.accountSettings}
           >
             {userInitials}
           </button>
           <span
             className={`m3-ws-badge ${connected ? "ok" : "err"}`}
-            title={connected ? "WebSocket Online" : "WebSocket Offline"}
+            title={connected ? copy.nav.connected : copy.nav.reconnecting}
           >
-            {connected ? "Online" : "Offline"}
+            {connected ? copy.nav.connected : copy.nav.reconnecting}
           </span>
           <button
             type="button"
             className="m3-btn m3-icon-btn"
             onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-            title={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+            title={theme === "dark" ? copy.nav.themeLight : copy.nav.themeDark}
             aria-label="Toggle color theme"
           >
             <span key={theme} className="icon-swap">
@@ -1584,6 +1771,7 @@ export function App() {
 
         {activeTab === "studio" && (
           <StudioView
+            uiLang={uiLanguage}
             connected={connected}
             theme={theme}
             interactionMode={interactionMode}
@@ -1594,6 +1782,7 @@ export function App() {
             targetLang={targetLang}
             onChangeSpeakerRole={(next) => {
               setSpeakerRole(next);
+              setChannelMode("dual");
               if (interactionMode === "translate" && next === targetLang) {
                 setTargetLang(next === "sin_Sinh" ? "tam_Taml" : "sin_Sinh");
               }
@@ -1610,6 +1799,13 @@ export function App() {
             memoryEngine={memoryEngine}
             onQuickSwitchProvider={handleQuickSwitchProvider}
             onOpenModels={() => setActiveTab("models")}
+            onOpenMemory={() => setActiveTab("memory")}
+            onOpenSetupGuide={(topic) => {
+              setFocusedInfoTopic(topic);
+              setActiveTab("info");
+            }}
+            onRefreshHealth={refreshHealth}
+            refreshingHealth={refreshingHealth}
             voiceGender={voiceGender}
             onChangeVoiceGender={setVoiceGender}
             domain={domain}
@@ -1653,6 +1849,7 @@ export function App() {
 
         {activeTab === "models" && (
           <ModelsView
+            uiLang={uiLanguage}
             userRole={authUser.role}
             aiProvider={aiProvider}
             activeAiModel={activeAiModel}
@@ -1674,22 +1871,29 @@ export function App() {
             memoryEngine={memoryEngine}
             memoryEngineMode={memoryEngineMode}
             memoryExternalUrl={memoryExternalUrls[memoryEngine]}
+            memoryNamespace={memoryNamespace}
+            memoryHints={memoryHints}
             memoryCheckMessage={memoryCheckMessage}
             memoryCheckOk={memoryCheckOk}
             onSelectMemoryEngine={(engine) => {
               setMemoryEngine(engine);
+              if (memoryHints[engine]?.namespace) {
+                setMemoryNamespace(memoryHints[engine]!.namespace!);
+              }
               setMemoryCheckMessage(null);
             }}
             onChangeMemoryMode={setMemoryEngineMode}
             onChangeMemoryUrl={(url) =>
               setMemoryExternalUrls((prev) => ({ ...prev, [memoryEngine]: url }))
             }
+            onChangeMemoryNamespace={setMemoryNamespace}
             onTestMemoryEngine={handleTestMemoryEngine}
-            onSaveMemoryEngine={() =>
+            onSaveMemoryEngine={(pendingKey) =>
               saveMemoryEngineSelection(
                 memoryEngine,
                 memoryEngineMode,
-                memoryExternalUrls[memoryEngine]
+                memoryExternalUrls[memoryEngine],
+                { apiKey: pendingKey, namespace: memoryNamespace }
               )
             }
             voiceTransportConfig={voiceTransportConfig}
@@ -1728,6 +1932,7 @@ export function App() {
 
         {activeTab === "memory" && (
           <MemoryView
+            uiLang={uiLanguage}
             userRole={authUser.role}
             memoryEngine={memoryEngine}
             memoryInsights={memoryInsights}
@@ -1757,6 +1962,16 @@ export function App() {
             onReturnToStudio={() => setActiveTab("studio")}
           />
         )}
+
+        {activeTab === "info" && (
+          <AboutInfoView
+            uiLang={uiLanguage}
+            health={health}
+            focusedTopic={focusedInfoTopic}
+            onClearFocus={() => setFocusedInfoTopic(null)}
+            onNavigateTab={(tab) => setActiveTab(tab)}
+          />
+        )}
       </main>
 
       {/* Mobile Material Bottom Navigation Bar */}
@@ -1767,7 +1982,7 @@ export function App() {
           onClick={() => setActiveTab("studio")}
         >
           <Mic size={18} />
-          <span>Voice</span>
+          <span>{copy.nav.studio}</span>
         </button>
         <button
           type="button"
@@ -1775,7 +1990,7 @@ export function App() {
           onClick={() => setActiveTab("models")}
         >
           <SlidersHorizontal size={18} />
-          <span>AI APIs</span>
+          <span>{copy.nav.models}</span>
         </button>
         <button
           type="button"
@@ -1783,13 +1998,23 @@ export function App() {
           onClick={() => setActiveTab("memory")}
         >
           <Database size={18} />
-          <span>Memory</span>
+          <span>{copy.nav.memory}</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-item ${activeTab === "info" ? "active" : ""}`}
+          onClick={() => setActiveTab("info")}
+        >
+          <BookOpenCheck size={18} />
+          <span>{copy.nav.info}</span>
         </button>
       </nav>
 
       {showAccountModal && (
         <AccountModal
           user={authUser}
+          uiLang={uiLanguage}
+          onChangeUiLang={setUiLanguage}
           autoLearnEnabled={autoLearnEnabled}
           onToggleAutoLearn={() => setAutoLearnEnabled((v) => !v)}
           sessionCount={savedSessions.length}

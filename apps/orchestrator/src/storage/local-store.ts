@@ -12,6 +12,7 @@ import type {
   KnowledgeChunkMatch,
   LangCode,
   LatencyMetrics,
+  MemoryEngineId,
   MemoryEngineRuntimeConfig,
   MemoryRecord,
   SavedConversationTurn,
@@ -278,6 +279,16 @@ export class LocalPersistenceStore {
         created_at INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS memory_engine_credentials (
+        engine TEXT PRIMARY KEY,
+        encrypted_key TEXT NOT NULL DEFAULT '',
+        iv TEXT NOT NULL DEFAULT '',
+        auth_tag TEXT NOT NULL DEFAULT '',
+        masked_hint TEXT NOT NULL DEFAULT '',
+        namespace TEXT NOT NULL DEFAULT 'default',
+        updated_at INTEGER NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS voice_transport_config (
         id TEXT PRIMARY KEY,
         transport TEXT NOT NULL,
@@ -311,6 +322,29 @@ export class LocalPersistenceStore {
         "ALTER TABLE conversation_turns ADD COLUMN interaction_mode TEXT DEFAULT 'translate'"
       );
     }
+
+    const vtCols = this.db
+      .prepare("PRAGMA table_info(voice_transport_config)")
+      .all() as { name: string }[];
+    const ensureVtCol = (name: string, ddl: string) => {
+      if (!vtCols.some((c) => c.name === name)) {
+        this.db.exec(`ALTER TABLE voice_transport_config ADD COLUMN ${name} ${ddl}`);
+      }
+    };
+    ensureVtCol("asterisk_audiosocket_port", "INTEGER NOT NULL DEFAULT 9092");
+    ensureVtCol("asterisk_ari_url", "TEXT NOT NULL DEFAULT ''");
+    ensureVtCol("asterisk_ari_username", "TEXT NOT NULL DEFAULT ''");
+    ensureVtCol("asterisk_ari_password_enc", "TEXT NOT NULL DEFAULT ''");
+    ensureVtCol("asterisk_ari_password_iv", "TEXT NOT NULL DEFAULT ''");
+    ensureVtCol("asterisk_ari_password_tag", "TEXT NOT NULL DEFAULT ''");
+    ensureVtCol("asterisk_ari_password_hint", "TEXT NOT NULL DEFAULT ''");
+    ensureVtCol("freeswitch_esl_host", "TEXT NOT NULL DEFAULT '127.0.0.1'");
+    ensureVtCol("freeswitch_esl_port", "INTEGER NOT NULL DEFAULT 8021");
+    ensureVtCol("freeswitch_esl_password_enc", "TEXT NOT NULL DEFAULT ''");
+    ensureVtCol("freeswitch_esl_password_iv", "TEXT NOT NULL DEFAULT ''");
+    ensureVtCol("freeswitch_esl_password_tag", "TEXT NOT NULL DEFAULT ''");
+    ensureVtCol("freeswitch_esl_password_hint", "TEXT NOT NULL DEFAULT ''");
+    ensureVtCol("opensips_mi_url", "TEXT NOT NULL DEFAULT 'http://127.0.0.1:8888/mi'");
   }
 
   private seedPresetSuperadmin(): void {
@@ -991,6 +1025,42 @@ export class LocalPersistenceStore {
     return out;
   }
 
+  saveActiveAiConfig(config: {
+    provider: AiProviderId;
+    model: string;
+    baseUrl?: string;
+    temperature?: number;
+  }): void {
+    const sanitized = {
+      provider: config.provider,
+      model: config.model,
+      baseUrl: config.baseUrl,
+      temperature: config.temperature ?? 0.1,
+    };
+    this.db
+      .prepare(
+        "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('active_ai_config', ?)"
+      )
+      .run(JSON.stringify(sanitized));
+  }
+
+  getActiveAiConfig(): {
+    provider: AiProviderId;
+    model: string;
+    baseUrl?: string;
+    temperature?: number;
+  } | null {
+    const row = this.db
+      .prepare("SELECT value FROM app_meta WHERE key = 'active_ai_config'")
+      .get() as { value: string } | undefined;
+    return safeJsonParse<{
+      provider: AiProviderId;
+      model: string;
+      baseUrl?: string;
+      temperature?: number;
+    } | null>(row?.value, null);
+  }
+
   // =========================================================================
   // IDOR Ownership ACL & Memory Custom Order
   // =========================================================================
@@ -1064,11 +1134,17 @@ export class LocalPersistenceStore {
   }
 
   saveMemoryEngineConfig(config: MemoryEngineRuntimeConfig): void {
+    const sanitized: MemoryEngineRuntimeConfig = {
+      engine: config.engine,
+      mode: config.mode,
+      externalUrl: config.externalUrl,
+      namespace: config.namespace,
+    };
     this.db
       .prepare(
         "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('memory_engine_config', ?)"
       )
-      .run(JSON.stringify(config));
+      .run(JSON.stringify(sanitized));
   }
 
   getMemoryEngineConfig(): MemoryEngineRuntimeConfig | null {
@@ -1076,6 +1152,96 @@ export class LocalPersistenceStore {
       .prepare("SELECT value FROM app_meta WHERE key = 'memory_engine_config'")
       .get() as { value: string } | undefined;
     return safeJsonParse<MemoryEngineRuntimeConfig | null>(row?.value, null);
+  }
+
+  saveMemoryEngineCredential(params: {
+    engine: MemoryEngineId;
+    apiKey?: string;
+    namespace?: string;
+  }): void {
+    const existing = this.db
+      .prepare("SELECT * FROM memory_engine_credentials WHERE engine = ?")
+      .get(params.engine) as
+      | {
+          encrypted_key: string;
+          iv: string;
+          auth_tag: string;
+          masked_hint: string;
+          namespace: string;
+        }
+      | undefined;
+
+    let encryptedKey = existing?.encrypted_key ?? "";
+    let iv = existing?.iv ?? "";
+    let authTag = existing?.auth_tag ?? "";
+    let maskedHint = existing?.masked_hint ?? "";
+
+    if (params.apiKey !== undefined && params.apiKey.trim().length > 0) {
+      const clean = params.apiKey.trim();
+      const enc = this.encryptSecret(clean);
+      encryptedKey = enc.encryptedKey;
+      iv = enc.iv;
+      authTag = enc.authTag;
+      maskedHint = maskSecretHint(clean);
+    }
+
+    const ns = params.namespace?.trim() || existing?.namespace || "default";
+
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO memory_engine_credentials
+         (engine, encrypted_key, iv, auth_tag, masked_hint, namespace, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(params.engine, encryptedKey, iv, authTag, maskedHint, ns, Date.now());
+  }
+
+  getDecryptedMemoryEngineKeys(): Partial<Record<MemoryEngineId, string>> {
+    const rows = this.db
+      .prepare("SELECT engine, encrypted_key, iv, auth_tag FROM memory_engine_credentials")
+      .all() as { engine: MemoryEngineId; encrypted_key: string; iv: string; auth_tag: string }[];
+    const out: Partial<Record<MemoryEngineId, string>> = {};
+    for (const r of rows) {
+      const dec = this.decryptSecret(r.encrypted_key, r.iv, r.auth_tag);
+      if (dec) out[r.engine] = dec;
+    }
+    return out;
+  }
+
+  getPublicMemoryEngineHints(envKeys?: Partial<Record<MemoryEngineId, string>>): Partial<
+    Record<MemoryEngineId, { hasKey: boolean; maskedHint: string; namespace?: string }>
+  > {
+    const rows = this.db
+      .prepare("SELECT engine, encrypted_key, masked_hint, namespace FROM memory_engine_credentials")
+      .all() as {
+      engine: MemoryEngineId;
+      encrypted_key: string;
+      masked_hint: string;
+      namespace: string;
+    }[];
+    const out: Partial<
+      Record<MemoryEngineId, { hasKey: boolean; maskedHint: string; namespace?: string }>
+    > = {};
+    for (const r of rows) {
+      out[r.engine] = {
+        hasKey: Boolean(r.encrypted_key),
+        maskedHint: r.masked_hint,
+        namespace: r.namespace || "default",
+      };
+    }
+    if (envKeys) {
+      for (const eng of ["openviking", "hindsight", "supermemory"] as MemoryEngineId[]) {
+        const envKey = envKeys[eng]?.trim();
+        if (envKey && !out[eng]?.hasKey) {
+          out[eng] = {
+            hasKey: true,
+            maskedHint: maskSecretHint(envKey),
+            namespace: out[eng]?.namespace ?? "default",
+          };
+        }
+      }
+    }
+    return out;
   }
 
   saveVoiceTransportConfig(
@@ -1105,6 +1271,20 @@ export class LocalPersistenceStore {
           pipecat_url: string;
           jambonz_ws_url: string;
           codec_preference: TelephonyCodec;
+          asterisk_audiosocket_port?: number;
+          asterisk_ari_url?: string;
+          asterisk_ari_username?: string;
+          asterisk_ari_password_enc?: string;
+          asterisk_ari_password_iv?: string;
+          asterisk_ari_password_tag?: string;
+          asterisk_ari_password_hint?: string;
+          freeswitch_esl_host?: string;
+          freeswitch_esl_port?: number;
+          freeswitch_esl_password_enc?: string;
+          freeswitch_esl_password_iv?: string;
+          freeswitch_esl_password_tag?: string;
+          freeswitch_esl_password_hint?: string;
+          opensips_mi_url?: string;
         }
       | undefined;
 
@@ -1163,6 +1343,59 @@ export class LocalPersistenceStore {
     const codecPreference: TelephonyCodec =
       input.codecPreference ?? existing?.codec_preference ?? defaults.codecPreference ?? "opus";
 
+    let astEnc = existing?.asterisk_ari_password_enc ?? "";
+    let astIv = existing?.asterisk_ari_password_iv ?? "";
+    let astTag = existing?.asterisk_ari_password_tag ?? "";
+    let astHint = existing?.asterisk_ari_password_hint ?? "";
+    if (input.asteriskAriPassword !== undefined && input.asteriskAriPassword.trim().length > 0) {
+      const clean = input.asteriskAriPassword.trim();
+      const enc = this.encryptSecret(clean);
+      astEnc = enc.encryptedKey;
+      astIv = enc.iv;
+      astTag = enc.authTag;
+      astHint = maskSecretHint(clean);
+    }
+
+    let fsEnc = existing?.freeswitch_esl_password_enc ?? "";
+    let fsIv = existing?.freeswitch_esl_password_iv ?? "";
+    let fsTag = existing?.freeswitch_esl_password_tag ?? "";
+    let fsHint = existing?.freeswitch_esl_password_hint ?? "";
+    if (input.freeswitchEslPassword !== undefined && input.freeswitchEslPassword.trim().length > 0) {
+      const clean = input.freeswitchEslPassword.trim();
+      const enc = this.encryptSecret(clean);
+      fsEnc = enc.encryptedKey;
+      fsIv = enc.iv;
+      fsTag = enc.authTag;
+      fsHint = maskSecretHint(clean);
+    }
+
+    const astPort =
+      input.asteriskAudiosocketPort ??
+      existing?.asterisk_audiosocket_port ??
+      defaults.asteriskAudiosocketPort ??
+      9092;
+    const astAriUrl =
+      input.asteriskAriUrl !== undefined
+        ? input.asteriskAriUrl.trim()
+        : existing?.asterisk_ari_url ?? defaults.asteriskAriUrl ?? "";
+    const astAriUser =
+      input.asteriskAriUsername !== undefined
+        ? input.asteriskAriUsername.trim()
+        : existing?.asterisk_ari_username ?? defaults.asteriskAriUsername ?? "";
+    const fsHost =
+      input.freeswitchEslHost !== undefined
+        ? input.freeswitchEslHost.trim()
+        : existing?.freeswitch_esl_host ?? defaults.freeswitchEslHost ?? "127.0.0.1";
+    const fsPort =
+      input.freeswitchEslPort ??
+      existing?.freeswitch_esl_port ??
+      defaults.freeswitchEslPort ??
+      8021;
+    const osipsUrl =
+      input.opensipsMiUrl !== undefined
+        ? input.opensipsMiUrl.trim()
+        : existing?.opensips_mi_url ?? defaults.opensipsMiUrl ?? "http://127.0.0.1:8888/mi";
+
     this.db
       .prepare(
         `INSERT OR REPLACE INTO voice_transport_config (
@@ -1170,8 +1403,13 @@ export class LocalPersistenceStore {
           livekit_secret_enc, livekit_secret_iv, livekit_secret_tag, livekit_secret_hint,
           sip_port, sip_rtp_port_range, pbx_sip_domain, pbx_sip_username,
           pbx_password_enc, pbx_password_iv, pbx_password_tag, pbx_password_hint,
-          pbx_fallback_extension, pipecat_url, jambonz_ws_url, codec_preference, updated_at
-        ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          pbx_fallback_extension, pipecat_url, jambonz_ws_url, codec_preference,
+          asterisk_audiosocket_port, asterisk_ari_url, asterisk_ari_username,
+          asterisk_ari_password_enc, asterisk_ari_password_iv, asterisk_ari_password_tag, asterisk_ari_password_hint,
+          freeswitch_esl_host, freeswitch_esl_port,
+          freeswitch_esl_password_enc, freeswitch_esl_password_iv, freeswitch_esl_password_tag, freeswitch_esl_password_hint,
+          opensips_mi_url, updated_at
+        ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         transport,
@@ -1193,6 +1431,20 @@ export class LocalPersistenceStore {
         pipecatUrl,
         jambonzWsUrl,
         codecPreference,
+        astPort,
+        astAriUrl,
+        astAriUser,
+        astEnc,
+        astIv,
+        astTag,
+        astHint,
+        fsHost,
+        fsPort,
+        fsEnc,
+        fsIv,
+        fsTag,
+        fsHint,
+        osipsUrl,
         Date.now()
       );
 
@@ -1226,6 +1478,20 @@ export class LocalPersistenceStore {
           pipecat_url: string;
           jambonz_ws_url: string;
           codec_preference: TelephonyCodec;
+          asterisk_audiosocket_port?: number;
+          asterisk_ari_url?: string;
+          asterisk_ari_username?: string;
+          asterisk_ari_password_enc?: string;
+          asterisk_ari_password_iv?: string;
+          asterisk_ari_password_tag?: string;
+          asterisk_ari_password_hint?: string;
+          freeswitch_esl_host?: string;
+          freeswitch_esl_port?: number;
+          freeswitch_esl_password_enc?: string;
+          freeswitch_esl_password_iv?: string;
+          freeswitch_esl_password_tag?: string;
+          freeswitch_esl_password_hint?: string;
+          opensips_mi_url?: string;
         }
       | undefined;
 
@@ -1235,9 +1501,25 @@ export class LocalPersistenceStore {
     const decryptedPbxPassword = row?.pbx_password_enc
       ? this.decryptSecret(row.pbx_password_enc, row.pbx_password_iv, row.pbx_password_tag)
       : undefined;
+    const decryptedAstPassword = row?.asterisk_ari_password_enc
+      ? this.decryptSecret(
+          row.asterisk_ari_password_enc,
+          row.asterisk_ari_password_iv ?? "",
+          row.asterisk_ari_password_tag ?? ""
+        )
+      : undefined;
+    const decryptedFsPassword = row?.freeswitch_esl_password_enc
+      ? this.decryptSecret(
+          row.freeswitch_esl_password_enc,
+          row.freeswitch_esl_password_iv ?? "",
+          row.freeswitch_esl_password_tag ?? ""
+        )
+      : undefined;
 
     const effectiveLkSecret = decryptedLkSecret ?? defaults.livekitApiSecret ?? "";
     const effectivePbxPassword = decryptedPbxPassword ?? defaults.pbxSipPassword ?? "";
+    const effectiveAstPassword = decryptedAstPassword ?? defaults.asteriskAriPassword ?? "";
+    const effectiveFsPassword = decryptedFsPassword ?? defaults.freeswitchEslPassword ?? "";
 
     const runtime: VoiceTransportRuntimeConfig = {
       transport: row?.transport ?? defaults.transport,
@@ -1253,6 +1535,15 @@ export class LocalPersistenceStore {
       pipecatUrl: row?.pipecat_url ?? defaults.pipecatUrl,
       jambonzWsUrl: row?.jambonz_ws_url ?? defaults.jambonzWsUrl,
       codecPreference: row?.codec_preference ?? defaults.codecPreference ?? "opus",
+      asteriskAudiosocketPort:
+        row?.asterisk_audiosocket_port ?? defaults.asteriskAudiosocketPort ?? 9092,
+      asteriskAriUrl: row?.asterisk_ari_url ?? defaults.asteriskAriUrl ?? "",
+      asteriskAriUsername: row?.asterisk_ari_username ?? defaults.asteriskAriUsername ?? "",
+      asteriskAriPassword: effectiveAstPassword,
+      freeswitchEslHost: row?.freeswitch_esl_host ?? defaults.freeswitchEslHost ?? "127.0.0.1",
+      freeswitchEslPort: row?.freeswitch_esl_port ?? defaults.freeswitchEslPort ?? 8021,
+      freeswitchEslPassword: effectiveFsPassword,
+      opensipsMiUrl: row?.opensips_mi_url ?? defaults.opensipsMiUrl ?? "http://127.0.0.1:8888/mi",
     };
 
     const pub: VoiceTransportPublicConfig = {
@@ -1271,6 +1562,20 @@ export class LocalPersistenceStore {
       pipecatUrl: runtime.pipecatUrl,
       jambonzWsUrl: runtime.jambonzWsUrl,
       codecPreference: runtime.codecPreference ?? "opus",
+      asteriskAudiosocketPort: runtime.asteriskAudiosocketPort,
+      asteriskAriUrl: runtime.asteriskAriUrl,
+      asteriskAriUsername: runtime.asteriskAriUsername,
+      hasAsteriskAriPassword: Boolean(effectiveAstPassword),
+      asteriskAriPasswordHint:
+        row?.asterisk_ari_password_hint ||
+        (effectiveAstPassword ? maskSecretHint(effectiveAstPassword) : ""),
+      freeswitchEslHost: runtime.freeswitchEslHost,
+      freeswitchEslPort: runtime.freeswitchEslPort,
+      hasFreeswitchEslPassword: Boolean(effectiveFsPassword),
+      freeswitchEslPasswordHint:
+        row?.freeswitch_esl_password_hint ||
+        (effectiveFsPassword ? maskSecretHint(effectiveFsPassword) : ""),
+      opensipsMiUrl: runtime.opensipsMiUrl,
     };
 
     return { runtime, pub };

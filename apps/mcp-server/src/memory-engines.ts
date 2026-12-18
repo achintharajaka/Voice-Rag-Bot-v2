@@ -91,6 +91,26 @@ export function validateExternalEndpointUrl(rawUrl: string | undefined): string 
   return parsed.toString().replace(/\/$/, "");
 }
 
+function normalizeNamespace(raw: string | undefined): string {
+  const cleaned = (raw ?? "")
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .slice(0, 80);
+  return cleaned || "default";
+}
+
+function isSupermemoryCloudUrl(url: string): boolean {
+  try {
+    return new URL(url).hostname.toLowerCase().includes("supermemory.ai");
+  } catch {
+    return false;
+  }
+}
+
+function resolveExternalTimeoutMs(url: string, localMs: number, httpsMs: number): number {
+  return url.startsWith("https://") ? httpsMs : localMs;
+}
+
 function normalizeTokens(text: string): string[] {
   return text
     .normalize("NFC")
@@ -226,6 +246,8 @@ export class MemoryEngineManager {
   private activeEngine: MemoryEngineId;
   private mode: MemoryEngineMode;
   private externalUrls: Record<MemoryEngineId, string>;
+  private apiKeys: Partial<Record<MemoryEngineId, string>>;
+  private namespace: string;
   private lastExternalHealthy = false;
 
   constructor(
@@ -243,12 +265,31 @@ export class MemoryEngineManager {
         ? envEngine
         : undefined;
 
+    this.apiKeys = {
+      openviking: process.env.OPENVIKING_API_KEY?.trim() || undefined,
+      hindsight: process.env.HINDSIGHT_API_KEY?.trim() || undefined,
+      supermemory: process.env.SUPERMEMORY_API_KEY?.trim() || undefined,
+    };
+    const supermemoryEnvKey = this.apiKeys.supermemory;
+
     this.activeEngine = initialConfig?.engine ?? persisted?.engine ?? validEngine ?? "openviking";
     const envMode = (process.env.MEMORY_ENGINE_MODE ?? "").toLowerCase();
     this.mode =
       initialConfig?.mode ??
       persisted?.mode ??
-      (envMode === "external_local" ? "external_local" : "embedded");
+      (envMode === "external_local"
+        ? "external_local"
+        : envMode === "embedded"
+          ? "embedded"
+          : this.activeEngine === "supermemory" && supermemoryEnvKey
+            ? "external_local"
+            : "embedded");
+
+    const defaultSupermemoryUrl =
+      supermemoryEnvKey && !process.env.SUPERMEMORY_URL?.trim()
+        ? MEMORY_ENGINE_CATALOG.supermemory.defaultCloudUrl ??
+          "https://api.supermemory.ai"
+        : MEMORY_ENGINE_CATALOG.supermemory.defaultExternalUrl;
 
     this.externalUrls = {
       openviking:
@@ -262,7 +303,7 @@ export class MemoryEngineManager {
       supermemory:
         validateExternalEndpointUrl(
           persisted?.externalUrls?.supermemory ?? process.env.SUPERMEMORY_URL
-        ) || MEMORY_ENGINE_CATALOG.supermemory.defaultExternalUrl,
+        ) || defaultSupermemoryUrl,
     };
 
     if (initialConfig?.externalUrl) {
@@ -270,6 +311,12 @@ export class MemoryEngineManager {
         initialConfig.externalUrl
       );
     }
+    if (initialConfig?.apiKey?.trim()) {
+      this.apiKeys[this.activeEngine] = initialConfig.apiKey.trim();
+    }
+    this.namespace = normalizeNamespace(
+      initialConfig?.namespace ?? persisted?.namespace ?? process.env.SUPERMEMORY_NAMESPACE
+    );
 
     this.persistConfig();
   }
@@ -283,6 +330,7 @@ export class MemoryEngineManager {
         engine TEXT NOT NULL,
         mode TEXT NOT NULL,
         urls_json TEXT NOT NULL,
+        namespace TEXT NOT NULL DEFAULT 'default',
         updated_at INTEGER NOT NULL
       );
 
@@ -331,16 +379,26 @@ export class MemoryEngineManager {
         created_at INTEGER NOT NULL
       );
     `);
+    try {
+      this.db.exec(
+        `ALTER TABLE engine_config ADD COLUMN namespace TEXT NOT NULL DEFAULT 'default'`
+      );
+    } catch {
+      // Column already exists on initialized databases.
+    }
   }
 
   private loadPersistedConfig(): {
     engine?: MemoryEngineId;
     mode?: MemoryEngineMode;
     externalUrls?: Partial<Record<MemoryEngineId, string>>;
+    namespace?: string;
   } | null {
     const row = this.db
-      .prepare("SELECT engine, mode, urls_json FROM engine_config WHERE id = 1")
-      .get() as { engine: string; mode: string; urls_json: string } | undefined;
+      .prepare("SELECT engine, mode, urls_json, namespace FROM engine_config WHERE id = 1")
+      .get() as
+      | { engine: string; mode: string; urls_json: string; namespace?: string }
+      | undefined;
     if (!row) return null;
     const engine: MemoryEngineId =
       row.engine === "hindsight" || row.engine === "supermemory" ? row.engine : "openviking";
@@ -350,26 +408,44 @@ export class MemoryEngineManager {
       engine,
       mode,
       externalUrls: safeJsonParse<Partial<Record<MemoryEngineId, string>>>(row.urls_json, {}),
+      namespace: normalizeNamespace(row.namespace),
     };
   }
 
   private persistConfig(): void {
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO engine_config (id, engine, mode, urls_json, updated_at)
-         VALUES (1, ?, ?, ?, ?)`
+        `INSERT OR REPLACE INTO engine_config (id, engine, mode, urls_json, namespace, updated_at)
+         VALUES (1, ?, ?, ?, ?, ?)`
       )
       .run(
         this.activeEngine,
         this.mode,
         JSON.stringify(this.externalUrls),
+        this.namespace,
         Date.now()
       );
+  }
+
+  private buildAuthHeaders(
+    engine: MemoryEngineId,
+    apiKeyOverride?: string
+  ): Record<string, string> {
+    const key = apiKeyOverride?.trim() || this.apiKeys[engine];
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (key) {
+      headers.Authorization = `Bearer ${key}`;
+    }
+    return headers;
   }
 
   getConfig(): MemoryEngineRuntimeConfig & {
     externalUrls: Record<MemoryEngineId, string>;
     externalConnected: boolean;
+    hasApiKey: boolean;
+    namespace: string;
   } {
     return {
       engine: this.activeEngine,
@@ -377,6 +453,8 @@ export class MemoryEngineManager {
       externalUrl: this.externalUrls[this.activeEngine],
       externalUrls: { ...this.externalUrls },
       externalConnected: this.mode === "external_local" ? this.lastExternalHealthy : true,
+      hasApiKey: Boolean(this.apiKeys[this.activeEngine]),
+      namespace: this.namespace,
     };
   }
 
@@ -384,6 +462,8 @@ export class MemoryEngineManager {
     MemoryEngineRuntimeConfig & {
       externalUrls: Record<MemoryEngineId, string>;
       externalConnected: boolean;
+      hasApiKey: boolean;
+      namespace: string;
     }
   > {
     if (next.engine) {
@@ -397,9 +477,23 @@ export class MemoryEngineManager {
       this.externalUrls[this.activeEngine] =
         clean || MEMORY_ENGINE_CATALOG[this.activeEngine].defaultExternalUrl;
     }
+    if (next.namespace !== undefined) {
+      this.namespace = normalizeNamespace(next.namespace);
+    }
+    if (next.apiKey !== undefined) {
+      const trimmedKey = next.apiKey.trim();
+      if (trimmedKey) {
+        this.apiKeys[this.activeEngine] = trimmedKey;
+      }
+    }
     this.persistConfig();
     if (this.mode === "external_local") {
-      await this.testExternalConnection(this.externalUrls[this.activeEngine], this.activeEngine);
+      await this.testExternalConnection(
+        this.externalUrls[this.activeEngine],
+        this.activeEngine,
+        next.apiKey,
+        this.namespace
+      );
     } else {
       this.lastExternalHealthy = false;
     }
@@ -408,34 +502,78 @@ export class MemoryEngineManager {
 
   async testExternalConnection(
     urlOverride?: string,
-    engineOverride?: MemoryEngineId
+    engineOverride?: MemoryEngineId,
+    apiKeyOverride?: string,
+    namespaceOverride?: string
   ): Promise<{ ok: boolean; url: string; latencyMs: number; detail: string }> {
     const engine = engineOverride ?? this.activeEngine;
     const url =
       validateExternalEndpointUrl(urlOverride) || this.externalUrls[engine];
+    const ns = normalizeNamespace(namespaceOverride ?? this.namespace);
+    const effectiveKey = apiKeyOverride?.trim() || this.apiKeys[engine];
+
+    if (engine === "supermemory" && isSupermemoryCloudUrl(url) && !effectiveKey) {
+      if (engine === this.activeEngine) {
+        this.lastExternalHealthy = false;
+      }
+      return {
+        ok: false,
+        url,
+        latencyMs: 0,
+        detail:
+          "Supermemory API key required for api.supermemory.ai. Built-in MIT embedded engine remains active.",
+      };
+    }
+
     const start = performance.now();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1400);
+    const timer = setTimeout(
+      () => controller.abort(),
+      resolveExternalTimeoutMs(url, 1500, 4500)
+    );
 
     try {
-      const targetPath =
-        engine === "hindsight"
-          ? `${url}/health`
-          : engine === "supermemory"
-            ? `${url}/health`
-            : `${url}/health`;
-      const res = await fetch(targetPath, { signal: controller.signal });
+      const headers = this.buildAuthHeaders(engine, effectiveKey);
+      let res: Response;
+      if (engine === "supermemory") {
+        res = await fetch(`${url}/ns/${encodeURIComponent(ns)}/profile`, {
+          method: "POST",
+          headers,
+          signal: controller.signal,
+          body: JSON.stringify({}),
+        });
+        if (!isSupermemoryCloudUrl(url) && (res.status === 404 || res.status === 405)) {
+          res = await fetch(`${url}/health`, {
+            headers,
+            signal: controller.signal,
+          });
+        }
+      } else {
+        res = await fetch(`${url}/health`, {
+          headers,
+          signal: controller.signal,
+        });
+      }
+
       const latencyMs = Math.round(performance.now() - start);
-      const ok = res.ok || res.status < 500;
+      const ok = engine === "supermemory" ? res.ok : res.ok || (!effectiveKey && res.status < 500);
       if (engine === this.activeEngine) {
         this.lastExternalHealthy = ok;
+      }
+      if (res.status === 401 || res.status === 403) {
+        return {
+          ok: false,
+          url,
+          latencyMs,
+          detail: `Unauthorized (${res.status}): invalid or rejected API key.`,
+        };
       }
       return {
         ok,
         url,
         latencyMs,
         detail: ok
-          ? `Connected (${res.status}) in ${latencyMs}ms`
+          ? `Connected (${res.status}) in ${latencyMs}ms${engine === "supermemory" ? ` [ns: ${ns}]` : ""}`
           : `Server responded HTTP ${res.status}`,
       };
     } catch (err) {
@@ -487,11 +625,17 @@ export class MemoryEngineManager {
     this.updateHindsightObservations("default", fullText, input.memoryId, entities);
 
     // 2. Supermemory graph + profile extraction with superseding
-    this.ingestSupermemoryFacts("default", input.memoryId, fullText, input.tags, input.timestamp);
+    this.ingestSupermemoryFacts(
+      this.namespace,
+      input.memoryId,
+      fullText,
+      input.tags,
+      input.timestamp
+    );
 
-    // 3. Optional External MIT server forwarding (non-blocking best-effort)
+    // 3. Optional External MIT / Cloud server forwarding (non-blocking best-effort)
     if (this.mode === "external_local") {
-      void this.forwardExternalRetention(fullText, input.sessionId, input.tags);
+      void this.forwardExternalRetention(fullText, input.sessionId, input.tags, input.memoryId);
     }
   }
 
@@ -519,7 +663,7 @@ export class MemoryEngineManager {
       );
 
     this.ingestSupermemoryFacts(
-      "default",
+      this.namespace,
       `turn_${input.turnId}`,
       input.rawText,
       [input.interactionMode ?? "conversation"],
@@ -527,10 +671,12 @@ export class MemoryEngineManager {
     );
 
     if (this.mode === "external_local") {
-      void this.forwardExternalRetention(content, input.sessionId, [
-        input.srcLang,
-        input.tgtLang,
-      ]);
+      void this.forwardExternalRetention(
+        content,
+        input.sessionId,
+        [input.srcLang, input.tgtLang],
+        `turn_${input.turnId}`
+      );
     }
   }
 
@@ -558,9 +704,24 @@ export class MemoryEngineManager {
     this.db
       .prepare(
         `INSERT OR REPLACE INTO supermemory_edges (edge_id, namespace, from_id, to_id, relation, created_at)
-         VALUES (?, 'default', ?, ?, 'derived_from', ?)`
+         VALUES (?, ?, ?, ?, 'derived_from', ?)`
       )
-      .run(`edge_${input.sourceId}`, `doc_${input.sourceId}`, input.sourceId, input.timestamp);
+      .run(
+        `edge_${input.sourceId}`,
+        this.namespace,
+        `doc_${input.sourceId}`,
+        input.sourceId,
+        input.timestamp
+      );
+
+    if (this.mode === "external_local") {
+      void this.forwardExternalRetention(
+        summary,
+        "knowledge",
+        ["knowledge", input.sourceName],
+        `doc_${input.sourceId}`
+      );
+    }
   }
 
   private updateHindsightObservations(
@@ -661,16 +822,30 @@ export class MemoryEngineManager {
   private async forwardExternalRetention(
     content: string,
     sessionId: string,
-    tags: string[]
+    tags: string[],
+    docId?: string
   ): Promise<void> {
+    const url = this.externalUrls[this.activeEngine];
+    if (
+      this.activeEngine === "supermemory" &&
+      isSupermemoryCloudUrl(url) &&
+      !this.apiKeys.supermemory
+    ) {
+      this.lastExternalHealthy = false;
+      return;
+    }
+
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1200);
+    const timer = setTimeout(
+      () => controller.abort(),
+      resolveExternalTimeoutMs(url, 1500, 3500)
+    );
     try {
-      const url = this.externalUrls[this.activeEngine];
+      const headers = this.buildAuthHeaders(this.activeEngine);
       if (this.activeEngine === "hindsight") {
         const res = await fetch(`${url}/v1/default/banks/default/memories`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers,
           signal: controller.signal,
           body: JSON.stringify({
             items: [{ content, context: sessionId, metadata: { tags } }],
@@ -678,14 +853,19 @@ export class MemoryEngineManager {
         });
         this.lastExternalHealthy = res.ok;
       } else if (this.activeEngine === "supermemory") {
-        const res = await fetch(`${url}/ns/default/document`, {
+        const ns = encodeURIComponent(this.namespace);
+        const res = await fetch(`${url}/ns/${ns}/document`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers,
           signal: controller.signal,
           body: JSON.stringify({
             content,
-            taskType: "memory",
-            metadata: { sessionId, tags },
+            ...(docId ? { id: docId } : {}),
+            metadata: {
+              sessionId,
+              tags: tags.join(", "),
+              source: "voice-rag-bot",
+            },
           }),
         });
         this.lastExternalHealthy = res.ok;
@@ -885,11 +1065,11 @@ export class MemoryEngineManager {
       .prepare(
         `SELECT fact_id, namespace, fact_key, fact_value, kind, confidence, active, updated_at
          FROM supermemory_profiles
-         WHERE namespace = 'default' AND active = 1
+         WHERE (namespace = ? OR namespace = 'default') AND active = 1
          ORDER BY updated_at DESC
          LIMIT 25`
       )
-      .all() as unknown as SupermemoryProfileRow[];
+      .all(this.namespace) as unknown as SupermemoryProfileRow[];
 
     const staticFacts = activeFacts
       .filter((f) => f.kind === "static")
@@ -906,7 +1086,8 @@ export class MemoryEngineManager {
     let profileSummary = profileParts.join(" | ");
 
     let externalConnected = this.mode !== "external_local";
-    const graphInsights: string[] = [];
+    const remoteInsights: string[] = [];
+    const localInsights: string[] = [];
 
     // Filter out any old memories whose linked fact was superseded in Supermemory graph
     const supersededRows = this.db
@@ -914,58 +1095,112 @@ export class MemoryEngineManager {
         `SELECT DISTINCT e2.to_id
          FROM supermemory_edges e1
          JOIN supermemory_edges e2 ON e2.from_id = e1.to_id AND e2.relation = 'relates_to'
-         WHERE e1.namespace = 'default' AND e1.relation = 'supersedes'`
+         WHERE (e1.namespace = ? OR e1.namespace = 'default') AND e1.relation = 'supersedes'`
       )
-      .all() as { to_id: string }[];
+      .all(this.namespace) as { to_id: string }[];
     const supersededSet = new Set(supersededRows.map((r) => r.to_id));
 
     for (const f of staticFacts.slice(0, 3)) {
-      graphInsights.push(`[profile:static] ${f}`);
+      localInsights.push(`[profile:static] ${f}`);
     }
 
     if (this.mode === "external_local") {
-      try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 900);
-        const url = this.externalUrls.supermemory;
-        const [profRes, searchRes] = await Promise.all([
-          fetch(`${url}/ns/default/profile`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            signal: controller.signal,
-            body: JSON.stringify({ q: params.queryText }),
-          }),
-          fetch(`${url}/ns/default/search`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            signal: controller.signal,
-            body: JSON.stringify({ q: params.queryText, searchMode: "hybrid", limit: 4 }),
-          }),
-        ]);
-        clearTimeout(timer);
-        if (profRes.ok) {
-          externalConnected = true;
-          this.lastExternalHealthy = true;
-          const pj = (await profRes.json()) as { static?: string[]; dynamic?: string[] };
-          const remoteParts: string[] = [];
-          if (pj.static?.length) remoteParts.push(`Remote Static: ${pj.static.slice(0, 5).join("; ")}`);
-          if (pj.dynamic?.length) remoteParts.push(`Remote Dynamic: ${pj.dynamic.slice(0, 3).join("; ")}`);
-          if (remoteParts.length > 0) {
-            profileSummary = remoteParts.join(" | ");
+      const url = this.externalUrls.supermemory;
+      const canQueryExternal =
+        !isSupermemoryCloudUrl(url) || Boolean(this.apiKeys.supermemory);
+      if (canQueryExternal) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(
+            () => controller.abort(),
+            resolveExternalTimeoutMs(url, 900, 2400)
+          );
+          const ns = encodeURIComponent(this.namespace);
+          const headers = this.buildAuthHeaders("supermemory");
+          const [profAttempt, searchAttempt] = await Promise.allSettled([
+            fetch(`${url}/ns/${ns}/profile`, {
+              method: "POST",
+              headers,
+              signal: controller.signal,
+              body: JSON.stringify({}),
+            }),
+            fetch(`${url}/ns/${ns}/search`, {
+              method: "POST",
+              headers,
+              signal: controller.signal,
+              body: JSON.stringify({
+                query: params.queryText,
+                searchMode: "hybrid",
+                limit: 5,
+              }),
+            }),
+          ]);
+          clearTimeout(timer);
+
+          const extractFactText = (
+            entry: string | { memory?: string; content?: string }
+          ): string =>
+            typeof entry === "string" ? entry : (entry.memory ?? entry.content ?? "");
+
+          if (profAttempt.status === "fulfilled" && profAttempt.value.ok) {
+            externalConnected = true;
+            this.lastExternalHealthy = true;
+            const pj = (await profAttempt.value.json()) as {
+              profile?: {
+                static?: Array<string | { memory?: string; content?: string }>;
+                dynamic?: Array<string | { memory?: string; content?: string }>;
+              };
+              static?: Array<string | { memory?: string; content?: string }>;
+              dynamic?: Array<string | { memory?: string; content?: string }>;
+            };
+            const staticList = (pj.profile?.static ?? pj.static ?? [])
+              .map(extractFactText)
+              .filter(Boolean);
+            const dynamicList = (pj.profile?.dynamic ?? pj.dynamic ?? [])
+              .map(extractFactText)
+              .filter(Boolean);
+            const remoteParts: string[] = [];
+            if (staticList.length) {
+              remoteParts.push(`Remote Static: ${staticList.slice(0, 5).join("; ")}`);
+            }
+            if (dynamicList.length) {
+              remoteParts.push(`Remote Dynamic: ${dynamicList.slice(0, 3).join("; ")}`);
+            }
+            if (remoteParts.length > 0) {
+              profileSummary = profileSummary
+                ? `${remoteParts.join(" | ")} | ${profileSummary}`
+                : remoteParts.join(" | ");
+            }
           }
-        }
-        if (searchRes.ok) {
-          const sj = (await searchRes.json()) as { results?: { content?: string; memory?: string }[] };
-          for (const item of (sj.results ?? []).slice(0, 3)) {
-            const txt = item.memory ?? item.content;
-            if (txt) graphInsights.push(`[supermemory-remote] ${txt.slice(0, 180)}`);
+
+          if (searchAttempt.status === "fulfilled" && searchAttempt.value.ok) {
+            externalConnected = true;
+            this.lastExternalHealthy = true;
+            const sj = (await searchAttempt.value.json()) as {
+              results?: { content?: string; memory?: string; chunk?: string }[];
+            };
+            for (const item of (sj.results ?? []).slice(0, 4)) {
+              const txt = item.memory ?? item.chunk ?? item.content;
+              if (txt) {
+                remoteInsights.push(`[supermemory-remote] ${txt.slice(0, 200)}`);
+              }
+            }
           }
+
+          if (!externalConnected) {
+            this.lastExternalHealthy = false;
+          }
+        } catch {
+          this.lastExternalHealthy = false;
+          externalConnected = false;
         }
-      } catch {
+      } else {
         this.lastExternalHealthy = false;
         externalConnected = false;
       }
     }
+
+    const graphInsights = [...remoteInsights, ...localInsights];
 
     return {
       ...params.baseResult,
@@ -975,11 +1210,11 @@ export class MemoryEngineManager {
       engine_used: "supermemory",
       external_connected: externalConnected,
       profile_summary: profileSummary || undefined,
-      reflective_insights: graphInsights.slice(0, 5),
+      reflective_insights: graphInsights.slice(0, 6),
       uris_queried: [
         ...params.baseResult.uris_queried,
-        "supermemory://ns/default/profile",
-        "supermemory://ns/default/graph",
+        `supermemory://ns/${this.namespace}/profile`,
+        `supermemory://ns/${this.namespace}/graph`,
       ],
     };
   }
@@ -1016,11 +1251,16 @@ export class MemoryEngineManager {
       .prepare(
         `SELECT fact_key, fact_value, kind, updated_at
          FROM supermemory_profiles
-         WHERE namespace = 'default' AND active = 1
+         WHERE (namespace = ? OR namespace = 'default') AND active = 1
          ORDER BY updated_at DESC
          LIMIT 24`
       )
-      .all() as { fact_key: string; fact_value: string; kind: "static" | "dynamic"; updated_at: number }[];
+      .all(this.namespace) as {
+      fact_key: string;
+      fact_value: string;
+      kind: "static" | "dynamic";
+      updated_at: number;
+    }[];
 
     const edgeCountRow = this.db
       .prepare("SELECT COUNT(*) AS cnt FROM supermemory_edges")
@@ -1030,7 +1270,7 @@ export class MemoryEngineManager {
       .get() as { cnt: number };
 
     const supermemoryProfile: SupermemoryProfileSnapshot = {
-      namespace: "default",
+      namespace: this.namespace,
       staticFacts: activeFacts
         .filter((f) => f.kind === "static")
         .map((f) => `${f.fact_key}: ${f.fact_value}`),

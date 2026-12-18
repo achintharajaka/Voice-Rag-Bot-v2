@@ -154,7 +154,15 @@ export function loadOrchestratorConfig(): OrchestratorConfig {
     .split("#")[0]!
     .trim()
     .toLowerCase() as VoiceTransportId;
-  const validTransports: VoiceTransportId[] = ["livekit", "pipecat", "jambonz", "browser_ws"];
+  const validTransports: VoiceTransportId[] = [
+    "livekit",
+    "asterisk",
+    "freeswitch",
+    "opensips",
+    "pipecat",
+    "jambonz",
+    "browser_ws",
+  ];
   const voiceTransportId: VoiceTransportId = validTransports.includes(rawTransport)
     ? rawTransport
     : "livekit";
@@ -174,7 +182,7 @@ export function loadOrchestratorConfig(): OrchestratorConfig {
 
     whisperSiUrl: process.env.WHISPER_SI_URL ?? "http://127.0.0.1:8081",
     whisperTaUrl: process.env.WHISPER_TA_URL ?? "http://127.0.0.1:8082",
-    whisperEnUrl: process.env.WHISPER_EN_URL || undefined,
+    whisperEnUrl: process.env.WHISPER_EN_URL?.trim() || "http://127.0.0.1:8084",
     asrTimeoutMs: Number(process.env.ASR_TIMEOUT_MS ?? "10000"),
     asrFallbackOnnx: process.env.ASR_FALLBACK_ONNX === "true",
 
@@ -282,6 +290,14 @@ export function loadOrchestratorConfig(): OrchestratorConfig {
       pipecatUrl: process.env.PIPECAT_URL?.trim() || "ws://127.0.0.1:8765",
       jambonzWsUrl: process.env.JAMBONZ_WS_URL?.trim() || "ws://127.0.0.1:3001",
       codecPreference: "opus",
+      asteriskAudiosocketPort: Number(process.env.ASTERISK_AUDIOSOCKET_PORT ?? "9092") || 9092,
+      asteriskAriUrl: process.env.ASTERISK_ARI_URL?.trim() || "",
+      asteriskAriUsername: process.env.ASTERISK_ARI_USERNAME?.trim() || "",
+      asteriskAriPassword: process.env.ASTERISK_ARI_PASSWORD?.trim() || "",
+      freeswitchEslHost: process.env.FREESWITCH_ESL_HOST?.trim() || "127.0.0.1",
+      freeswitchEslPort: Number(process.env.FREESWITCH_ESL_PORT ?? "8021") || 8021,
+      freeswitchEslPassword: process.env.FREESWITCH_ESL_PASSWORD?.trim() || "ClueCon",
+      opensipsMiUrl: process.env.OPENSIPS_MI_URL?.trim() || "http://127.0.0.1:8888/mi",
     },
   };
 }

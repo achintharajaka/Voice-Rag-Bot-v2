@@ -9,7 +9,26 @@ import type {
   VoiceGender,
 } from "@voice-rag/shared";
 
-export type AppTab = "studio" | "models" | "memory";
+export type AppTab = "studio" | "models" | "memory" | "info";
+
+export type InfoTopicId =
+  | "overview"
+  | "gemini"
+  | "ollama"
+  | "cloud_ai"
+  | "whisper"
+  | "vad"
+  | "nllb"
+  | "tts"
+  | "openviking"
+  | "hindsight"
+  | "supermemory"
+  | "livekit_sip"
+  | "asterisk"
+  | "freeswitch"
+  | "opensips"
+  | "pipecat_jambonz"
+  | "security";
 
 export interface ConversationTurn {
   turnId: string;

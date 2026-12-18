@@ -11,9 +11,11 @@ import {
   MEMORY_ENGINE_CATALOG,
   MemoryEngineIdSchema,
   MemoryEngineRuntimeConfigSchema,
+  PROVIDER_CATALOG,
   VOICE_TRANSPORT_CATALOG,
   VoiceTransportConfigSchema,
   type AuthUser,
+  type MemoryEngineId,
   type TelephonyCodec,
 } from "@voice-rag/shared";
 import { z, ZodError } from "zod";
@@ -95,6 +97,8 @@ const TestMemoryConnectionBodySchema = z
   .object({
     engine: MemoryEngineIdSchema.optional(),
     externalUrl: z.string().max(400).optional(),
+    apiKey: z.string().max(400).optional(),
+    namespace: z.string().max(120).optional(),
   })
   .strict();
 
@@ -190,12 +194,13 @@ async function main(): Promise<void> {
     authSecret: config.authSecret,
   });
 
-  // Hydrate server-side encrypted API keys cleanly without sending keys to browsers
+  // Hydrate server-side encrypted API keys & active AI selection cleanly without sending keys to browsers
   const storedEncryptedKeys = localStore.getDecryptedProviderKeys();
   const mergedProviderKeys = {
     ...config.providerApiKeys,
     ...storedEncryptedKeys,
   };
+  const savedActiveAi = localStore.getActiveAiConfig();
 
   const internalBridgeToken =
     process.env.ORCHESTRATOR_INTERNAL_TOKEN?.trim() ||
@@ -219,20 +224,68 @@ async function main(): Promise<void> {
     config.asrFallbackOnnx
   );
   const llm = new LlmRefinementEngine({
-    provider: config.llmProvider,
-    model: config.aiModel,
+    provider: savedActiveAi?.provider ?? config.llmProvider,
+    model: savedActiveAi?.model ?? config.aiModel,
     ollamaHost: config.ollamaHost,
     llamaCppUrl: config.llamaCppUrl,
     providerApiKeys: mergedProviderKeys,
-    providerBaseUrls: config.providerBaseUrls,
+    providerBaseUrls: {
+      ...config.providerBaseUrls,
+      ...(savedActiveAi?.provider && savedActiveAi.baseUrl
+        ? { [savedActiveAi.provider]: savedActiveAi.baseUrl }
+        : {}),
+    },
     firstTokenTimeoutMs: config.llmFirstTokenTimeoutMs,
   });
   const tts = new DualTtsEngine(config.ttsVoices, config.ttsNumThreads);
+  void llm.refreshHealth();
+
+  const envMemoryKeys: Partial<Record<MemoryEngineId, string>> = {
+    openviking: process.env.OPENVIKING_API_KEY?.trim() || undefined,
+    hindsight: process.env.HINDSIGHT_API_KEY?.trim() || undefined,
+    supermemory: process.env.SUPERMEMORY_API_KEY?.trim() || undefined,
+  };
+  const getEffectiveMemoryKeys = (): Partial<Record<MemoryEngineId, string>> => ({
+    ...envMemoryKeys,
+    ...localStore.getDecryptedMemoryEngineKeys(),
+  });
 
   await mcp.connect();
   const savedMemConfig = localStore.getMemoryEngineConfig();
+  const effectiveMemKeys = getEffectiveMemoryKeys();
+  const currentMemStatus = await mcp.getMemoryEngineStatus();
+  const startupEngine = savedMemConfig?.engine ?? currentMemStatus.engine;
+  const startupKey = effectiveMemKeys[startupEngine];
+  const startupNamespace =
+    savedMemConfig?.namespace ??
+    localStore.getPublicMemoryEngineHints(envMemoryKeys)[startupEngine]?.namespace ??
+    process.env.SUPERMEMORY_NAMESPACE?.trim();
+
   if (savedMemConfig) {
-    await mcp.setMemoryEngine(savedMemConfig);
+    await mcp.setMemoryEngine({
+      ...savedMemConfig,
+      namespace: startupNamespace,
+      apiKey: startupKey,
+    });
+  } else if (startupKey || startupNamespace) {
+    await mcp.setMemoryEngine({
+      engine: startupEngine,
+      mode:
+        startupEngine === "supermemory" &&
+        startupKey &&
+        !process.env.MEMORY_ENGINE_MODE
+          ? "external_local"
+          : currentMemStatus.mode,
+      externalUrl:
+        startupEngine === "supermemory" &&
+        startupKey &&
+        !process.env.SUPERMEMORY_URL
+          ? MEMORY_ENGINE_CATALOG.supermemory.defaultCloudUrl ??
+            "https://api.supermemory.ai"
+          : currentMemStatus.externalUrl,
+      namespace: startupNamespace,
+      apiKey: startupKey,
+    });
   }
   const initialTransport = localStore.getVoiceTransportConfig(config.voiceTransport!);
   const transportManager = new VoiceTransportManager(initialTransport.runtime, {
@@ -312,14 +365,25 @@ async function main(): Promise<void> {
 
   // Public Health Endpoint
   app.get("/health", async () => {
-    const [asrStatus, llmStatus, memStatus, transportHealth] = await Promise.all([
+    const [asrStatus, llmDetailed, memStatus, transportHealth] = await Promise.all([
       asr.refreshHealth(),
-      llm.refreshHealth(),
+      llm.getDetailedHealth(),
       mcp.getMemoryEngineStatus(),
       transportManager.healthCheck().catch(() => null),
     ]);
     const ttsStatus = tts.getStatus();
     const publicAi = llm.getPublicSettings();
+    const memDetail =
+      memStatus.mode === "external_local" && !memStatus.externalConnected
+        ? memStatus.hasApiKey === false && memStatus.engine === "supermemory"
+          ? "Supermemory API key not configured (MIT fallback active)"
+          : "External memory endpoint unreachable (MIT fallback active)"
+        : undefined;
+    const asrIssues: string[] = [];
+    if (asrStatus.whisperSi !== "ready") asrIssues.push(`SI:${asrStatus.whisperSi}`);
+    if (asrStatus.whisperTa !== "ready") asrIssues.push(`TA:${asrStatus.whisperTa}`);
+    if (asrStatus.whisperEn !== "ready") asrIssues.push(`EN:${asrStatus.whisperEn}`);
+
     return {
       ok: true,
       services: {
@@ -329,7 +393,11 @@ async function main(): Promise<void> {
         whisperSi: asrStatus.whisperSi,
         whisperTa: asrStatus.whisperTa,
         whisperEn: asrStatus.whisperEn,
-        llm: llmStatus,
+        asrDetail: asrIssues.length > 0 ? asrIssues.join(", ") : undefined,
+        llm: llmDetailed.mode,
+        llmOk: llmDetailed.ok,
+        llmProviderConfigured: llmDetailed.configuredProvider,
+        llmDetail: llmDetailed.detail,
         llmModel: publicAi.active.model,
         ttsSi: ttsStatus.ttsSi,
         ttsTa: ttsStatus.ttsTa,
@@ -338,8 +406,11 @@ async function main(): Promise<void> {
         memoryEngine: memStatus.engine,
         memoryEngineMode: memStatus.mode,
         memoryExternalOk: memStatus.externalConnected,
+        memoryDetail: memDetail,
         voiceTransport: transportHealth?.transport ?? transportManager.getActiveConfig().transport,
         voiceTransportOk: transportHealth?.connected ?? false,
+        voiceTransportDetail:
+          transportHealth?.sipBridge.detail || transportHealth?.livekit.detail,
         sipBridgeOk: transportHealth?.sipBridge.ok ?? false,
         pbxRegistered: transportHealth?.pbxRegistered.ok ?? false,
       },
@@ -566,6 +637,7 @@ async function main(): Promise<void> {
     return {
       status,
       insights,
+      hints: localStore.getPublicMemoryEngineHints(envMemoryKeys),
       catalog: MEMORY_ENGINE_CATALOG,
     };
   });
@@ -574,16 +646,31 @@ async function main(): Promise<void> {
     requireSuperadmin(request);
     const parsed = MemoryEngineRuntimeConfigSchema.parse(request.body);
     try {
-      const updated = await mcp.setMemoryEngine(parsed);
+      const targetEngine = parsed.engine;
+      if (parsed.apiKey !== undefined || parsed.namespace !== undefined) {
+        localStore.saveMemoryEngineCredential({
+          engine: targetEngine,
+          apiKey: parsed.apiKey,
+          namespace: parsed.namespace,
+        });
+      }
+      const effectiveKey =
+        parsed.apiKey?.trim() || getEffectiveMemoryKeys()[targetEngine];
+      const updated = await mcp.setMemoryEngine({
+        ...parsed,
+        apiKey: effectiveKey,
+      });
       localStore.saveMemoryEngineConfig({
         engine: updated.engine,
         mode: updated.mode,
         externalUrl: updated.externalUrl,
+        namespace: updated.namespace ?? parsed.namespace,
       });
       const insights = await mcp.getMemoryEngineInsights();
       return {
         status: updated,
         insights,
+        hints: localStore.getPublicMemoryEngineHints(envMemoryKeys),
         catalog: MEMORY_ENGINE_CATALOG,
       };
     } catch (err) {
@@ -599,7 +686,16 @@ async function main(): Promise<void> {
     requireSuperadmin(request);
     const parsed = TestMemoryConnectionBodySchema.parse(request.body);
     try {
-      return await mcp.testMemoryEngineConnection(parsed.externalUrl, parsed.engine);
+      const targetEngine =
+        parsed.engine ?? (await mcp.getMemoryEngineStatus()).engine;
+      const effectiveKey =
+        parsed.apiKey?.trim() || getEffectiveMemoryKeys()[targetEngine];
+      return await mcp.testMemoryEngineConnection(
+        parsed.externalUrl,
+        parsed.engine,
+        effectiveKey,
+        parsed.namespace
+      );
     } catch (err) {
       throw new AuthHttpError(
         400,
@@ -757,7 +853,7 @@ async function main(): Promise<void> {
       sampleRate?: string;
       callerId?: string;
     };
-    const attached = transportManager.attachInboundTelephonyWs("jambonz", socket, {
+    const attached = transportManager.attachInboundTelephonyWs("freeswitch", socket, {
       callId: q.callId,
       flavor: "freeswitch",
       codec: q.codec ?? "pcmu",
@@ -765,7 +861,7 @@ async function main(): Promise<void> {
       callerId: q.callerId,
     });
     if (!attached) {
-      socket.close(4409, "Jambonz/FreeSWITCH transport is not active");
+      socket.close(4409, "FreeSWITCH/Jambonz transport is not active");
     }
   });
 
@@ -782,31 +878,96 @@ async function main(): Promise<void> {
   app.post("/api/ai/config", async (request) => {
     requireSuperadmin(request);
     const parsed = AiRuntimeConfigSchema.parse(request.body);
+    const preset = PROVIDER_CATALOG[parsed.provider];
+    const cleanKey = parsed.apiKey?.trim() || undefined;
+    const cleanBaseUrl = parsed.baseUrl?.trim() || preset.defaultBaseUrl;
+    const cleanModel = parsed.model.trim() || preset.defaultModels[0] || "";
+    if (!cleanModel) {
+      throw new AuthHttpError(400, "INVALID_MODEL", "Model identifier is required.");
+    }
+
+    const existingKey = localStore.getDecryptedProviderKeys()[parsed.provider];
+    const effectiveKey = cleanKey ?? existingKey ?? mergedProviderKeys[parsed.provider];
+    if (preset.requiresApiKey && !effectiveKey) {
+      throw new AuthHttpError(
+        400,
+        "API_KEY_REQUIRED",
+        `Enter an API key for ${preset.label} before saving.`
+      );
+    }
+
+    let verification: { ok: boolean; status?: number; error?: string } = { ok: true };
+    if (preset.requiresApiKey && effectiveKey) {
+      verification = await llm.verifyRemoteCredential({
+        provider: parsed.provider,
+        apiKey: effectiveKey,
+        baseUrl: cleanBaseUrl,
+        model: cleanModel,
+      });
+      if (
+        !verification.ok &&
+        verification.status &&
+        verification.status >= 400 &&
+        verification.status < 500
+      ) {
+        throw new AuthHttpError(
+          400,
+          "INVALID_PROVIDER_API_KEY",
+          verification.error ??
+            `${preset.label} rejected this API key (HTTP ${verification.status}).`
+        );
+      }
+    }
+
     localStore.saveProviderCredential({
       provider: parsed.provider,
-      apiKey: parsed.apiKey,
-      baseUrl: parsed.baseUrl,
-      model: parsed.model,
+      apiKey: cleanKey,
+      baseUrl: cleanBaseUrl,
+      model: cleanModel,
     });
-    llm.updateDefaultConfig(parsed);
+    const normalizedConfig = {
+      provider: parsed.provider,
+      model: cleanModel,
+      apiKey: cleanKey,
+      baseUrl: cleanBaseUrl,
+      temperature: parsed.temperature ?? 0.1,
+    };
+    localStore.saveActiveAiConfig({
+      provider: normalizedConfig.provider,
+      model: normalizedConfig.model,
+      baseUrl: normalizedConfig.baseUrl,
+      temperature: normalizedConfig.temperature,
+    });
+    llm.updateDefaultConfig(normalizedConfig);
     await llm.refreshHealth();
     return {
       ...llm.getPublicSettings(),
       hints: localStore.getPublicProviderHints(),
+      verified: verification.ok,
+      verificationWarning: verification.ok ? undefined : verification.error,
     };
   });
 
   app.post("/api/ai/models", async (request) => {
     requireSuperadmin(request);
     const parsed = FetchModelsBodySchema.parse(request.body);
-    if (parsed.apiKey && parsed.apiKey.trim().length > 0) {
+    const cleanKey = parsed.apiKey?.trim() || undefined;
+    const cleanBaseUrl =
+      parsed.baseUrl?.trim() || PROVIDER_CATALOG[parsed.provider].defaultBaseUrl;
+    const res = await llm.fetchProviderModels({
+      provider: parsed.provider,
+      apiKey: cleanKey,
+      baseUrl: cleanBaseUrl,
+    });
+    if (cleanKey && (!res.error || !/HTTP 40[013]/i.test(res.error))) {
       localStore.saveProviderCredential({
         provider: parsed.provider,
-        apiKey: parsed.apiKey,
-        baseUrl: parsed.baseUrl,
+        apiKey: cleanKey,
+        baseUrl: cleanBaseUrl,
       });
+      llm.setSavedProviderKey(parsed.provider, cleanKey, cleanBaseUrl);
     }
-    return llm.fetchProviderModels(parsed);
+    return res;
   });
 
   // Glossaries (Read for all auth; Write requires Superadmin)

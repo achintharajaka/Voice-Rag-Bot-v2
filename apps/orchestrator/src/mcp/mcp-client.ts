@@ -298,6 +298,8 @@ export class OpenVikingMcpClient {
     externalUrl?: string;
     externalUrls?: Record<MemoryEngineId, string>;
     externalConnected: boolean;
+    hasApiKey?: boolean;
+    namespace?: string;
   }> {
     return this.callJsonTool(
       "get_memory_engine_status",
@@ -306,6 +308,8 @@ export class OpenVikingMcpClient {
         engine: "openviking",
         mode: "embedded",
         externalConnected: true,
+        hasApiKey: false,
+        namespace: "default",
       }
     );
   }
@@ -316,6 +320,8 @@ export class OpenVikingMcpClient {
     externalUrl?: string;
     externalUrls?: Record<MemoryEngineId, string>;
     externalConnected: boolean;
+    hasApiKey?: boolean;
+    namespace?: string;
   }> {
     return this.callJsonTool(
       "set_memory_engine",
@@ -324,6 +330,8 @@ export class OpenVikingMcpClient {
         engine: config.engine ?? "openviking",
         mode: config.mode ?? "embedded",
         externalConnected: true,
+        hasApiKey: Boolean(config.apiKey),
+        namespace: config.namespace ?? "default",
       }
     );
   }
@@ -346,11 +354,13 @@ export class OpenVikingMcpClient {
 
   async testMemoryEngineConnection(
     externalUrl?: string,
-    engine?: MemoryEngineId
+    engine?: MemoryEngineId,
+    apiKey?: string,
+    namespace?: string
   ): Promise<{ ok: boolean; url: string; latencyMs: number; detail: string }> {
     return this.callJsonTool(
       "test_memory_engine_connection",
-      { externalUrl, engine },
+      { externalUrl, engine, apiKey, namespace },
       {
         ok: false,
         url: externalUrl ?? "",

@@ -1,0 +1,16 @@
+<!-- FreeSWITCH Dialplan Template for Voice RAG Bot mod_audio_stream -->
+<!-- Place in /etc/freeswitch/dialplan/default/01_voicerag.xml -->
+<include>
+  <extension name="voicerag_bot">
+    <condition field="destination_number" expression="^5000$">
+      <action application="answer"/>
+      <action application="sleep" data="300"/>
+      <!-- Streams 8kHz/16kHz PCM audio to Voice RAG Bot Orchestrator /ws/freeswitch -->
+      <action application="set" data="api_hangup_hook=uuid_audio_stream ${uuid} stop"/>
+      <action application="set" data="ignore_early_media=true"/>
+      <action application="playback" data="silence_stream://-1"/>
+      <!-- Requires mod_audio_stream installed on FreeSWITCH -->
+      <!-- Run via ESL or dialplan: uuid_audio_stream ${uuid} start ws://127.0.0.1:3456/ws/freeswitch?callId=${uuid}&codec=pcm16&sampleRate=16000 mono 16k -->
+    </condition>
+  </extension>
+</include>

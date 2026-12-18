@@ -122,6 +122,65 @@ export class AsrEngine {
     const wavBytes = encodeWav16kMono(samples, 16000);
 
     if (channelMode === "dual") {
+      if (configuredRole === "eng_Latn") {
+        // Prefer dedicated English Whisper (:8084) so Sinhala-only ggml-small-sinhala never transliterates English into Sinhala glyphs.
+        if (this.whisperEnUrl) {
+          const enResult = await this.callWhisperCpp(this.whisperEnUrl, wavBytes, "en");
+          const cleanEn = enResult ? cleanWhisperTranscript(enResult.text) : "";
+          if (enResult && cleanEn) {
+            const tgt = resolveTurnTargetLanguage({
+              srcLang: "eng_Latn",
+              configuredTargetLang: targetLang,
+              interactionMode,
+              replyLangMode,
+            });
+            return {
+              text: cleanEn,
+              srcLang: "eng_Latn",
+              tgtLang: tgt,
+              confidence: enResult.confidence,
+              asrMs: Math.round(performance.now() - start),
+              provider: "whisper_cpp",
+            };
+          }
+        }
+
+        if (this.enableOnnxFallback) {
+          const onnxEn = await this.transcribeViaOnnx(
+            samples,
+            "eng_Latn",
+            targetLang,
+            interactionMode,
+            replyLangMode
+          );
+          if (onnxEn && onnxEn.text.trim()) {
+            return { ...onnxEn, asrMs: Math.round(performance.now() - start) };
+          }
+        }
+
+        // Only accept fallback from whisperSiUrl if it is running a multilingual model producing non-Indic Latin text.
+        const fallbackResult = await this.callWhisperCpp(this.whisperSiUrl, wavBytes, "en");
+        const cleanFallback = fallbackResult ? cleanWhisperTranscript(fallbackResult.text) : "";
+        const detected = cleanFallback ? detectScript(cleanFallback) : null;
+        if (fallbackResult && cleanFallback && detected !== "sin_Sinh" && detected !== "tam_Taml") {
+          const tgt = resolveTurnTargetLanguage({
+            srcLang: "eng_Latn",
+            configuredTargetLang: targetLang,
+            interactionMode,
+            replyLangMode,
+          });
+          return {
+            text: cleanFallback,
+            srcLang: "eng_Latn",
+            tgtLang: tgt,
+            confidence: fallbackResult.confidence,
+            asrMs: Math.round(performance.now() - start),
+            provider: "whisper_cpp",
+          };
+        }
+        return null;
+      }
+
       const { url, langTag } = this.getUrlAndLangTag(configuredRole);
       const result = await this.callWhisperCpp(url, wavBytes, langTag);
       const cleanText = result ? cleanWhisperTranscript(result.text) : "";
@@ -158,14 +217,15 @@ export class AsrEngine {
     }
 
     // Auto-detect mode across Sinhala, Tamil, and English
-    const enUrl = this.whisperEnUrl ?? this.whisperSiUrl;
     const [siRes, taRes, enRes] = await Promise.all([
       this.callWhisperCpp(this.whisperSiUrl, wavBytes, "si"),
       this.callWhisperCpp(this.whisperTaUrl, wavBytes, "ta"),
-      this.callWhisperCpp(enUrl, wavBytes, "en"),
+      this.whisperEnUrl
+        ? this.callWhisperCpp(this.whisperEnUrl, wavBytes, "en")
+        : Promise.resolve(null),
     ]);
 
-    const candidates: AsrTranscription[] = [];
+    const candidates: (AsrTranscription & { rawScore: number })[] = [];
     const pushCandidate = (
       res: { text: string; confidence: number } | null,
       lang: LangCode
@@ -174,6 +234,8 @@ export class AsrEngine {
       if (!res || !cleaned) return;
       const script = detectScript(cleaned);
       const bonus = script === lang ? 0.25 : 0;
+      const rolePrior = lang === configuredRole ? 0.08 : 0;
+      const rawScore = res.confidence + bonus + rolePrior;
       const tgt = resolveTurnTargetLanguage({
         srcLang: lang,
         configuredTargetLang: targetLang,
@@ -187,16 +249,27 @@ export class AsrEngine {
         confidence: Math.min(1, res.confidence + bonus),
         asrMs: Math.round(performance.now() - start),
         provider: "whisper_cpp",
+        rawScore,
       });
     };
 
     pushCandidate(siRes, "sin_Sinh");
     pushCandidate(taRes, "tam_Taml");
-    pushCandidate(enRes, "eng_Latn");
+    if (enRes) {
+      pushCandidate(enRes, "eng_Latn");
+    }
 
     if (candidates.length > 0) {
-      candidates.sort((a, b) => b.confidence - a.confidence);
-      return candidates[0]!;
+      candidates.sort((a, b) => b.rawScore - a.rawScore);
+      const best = candidates[0]!;
+      return {
+        text: best.text,
+        srcLang: best.srcLang,
+        tgtLang: best.tgtLang,
+        confidence: best.confidence,
+        asrMs: best.asrMs,
+        provider: best.provider,
+      };
     }
 
     if (this.enableOnnxFallback) {

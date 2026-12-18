@@ -19,8 +19,10 @@ import {
   type MemoryEngineId,
   type MemoryEngineInsights,
   type MemoryRecord,
+  type UiLanguage,
   type UserRole,
 } from "@voice-rag/shared";
+import { getCopy } from "../lib/i18n.js";
 import {
   ClearableInput,
   ExpandablePanel,
@@ -33,6 +35,7 @@ type MemoryFilter = "all" | "docs" | "sheets" | "schemas" | "memories" | "glossa
 type DrawerPanel = "none" | "ingest" | "memory" | "glossary";
 
 interface MemoryViewProps {
+  uiLang: UiLanguage;
   userRole: UserRole;
   memoryEngine: MemoryEngineId;
   memoryInsights: MemoryEngineInsights | null;
@@ -74,6 +77,7 @@ function classifyDocCategory(
 }
 
 export function MemoryView({
+  uiLang,
   userRole,
   memoryEngine,
   memoryInsights,
@@ -94,6 +98,7 @@ export function MemoryView({
   onClearAllData,
   onReturnToStudio,
 }: MemoryViewProps) {
+  const copy = getCopy(uiLang);
   const [filter, setFilter] = useState<MemoryFilter>("all");
   const [openPanel, setOpenPanel] = useState<DrawerPanel>("none");
   const [actionsExpanded, setActionsExpanded] = useState(false);
@@ -207,10 +212,9 @@ export function MemoryView({
 
       <div className="page-header">
         <div>
-          <h1 className="page-title">Data Integration and Saved User Memory</h1>
+          <h1 className="page-title">{copy.memory.title}</h1>
           <p className="page-subtitle">
-            Index PDFs, CSVs, Excel workbooks, SQL databases, schemas, glossaries, and saved
-            memories with {enginePreset.label} ({enginePreset.license}).
+            {copy.memory.subtitle} ({enginePreset.label} — {enginePreset.license})
           </p>
         </div>
         <div className="chips-row">
@@ -237,7 +241,7 @@ export function MemoryView({
               className="m3-btn tonal"
               onClick={() => setOpenPanel((p) => (p === "ingest" ? "none" : "ingest"))}
             >
-              <Upload size={15} /> Ingest Data
+              <Upload size={15} /> {copy.memory.uploadFileBtn}
             </button>
           )}
           {!confirmClearAll ? (
@@ -246,7 +250,7 @@ export function MemoryView({
               className="m3-btn danger"
               onClick={() => setConfirmClearAll(true)}
             >
-              <Trash2 size={15} /> Clear All Data
+              <Trash2 size={15} /> {copy.memory.clearPersonalBtn}
             </button>
           ) : (
             <div className="chips-row">
@@ -265,27 +269,27 @@ export function MemoryView({
                   setConfirmClearAll(false);
                 }}
               >
-                Erase Permanently
+                {copy.account.clearAllBtn}
               </button>
             </div>
           )}
           <button type="button" className="m3-btn filled" onClick={onReturnToStudio}>
-            <Mic size={15} /> Voice RAG Bot
+            <Mic size={15} /> {copy.info.backToHomeBtn}
           </button>
         </div>
       </div>
 
-      {/* Single Unified Metric Strip (Fewer Alignment Lines, Rolling Digits) */}
+      {/* Single Unified Metric Strip */}
       <div className="metrics-strip" role="group" aria-label="Knowledge and Memory Metrics">
         <button
           type="button"
           className={`metrics-strip-cell ${filter === "docs" ? "active" : ""}`}
           onClick={() => setFilter((f) => (f === "docs" ? "all" : "docs"))}
         >
-          <span className="metrics-strip-label">PDF and Docs</span>
+          <span className="metrics-strip-label">{copy.memory.docsLabel}</span>
           <span className="metrics-strip-value">
             <RollingNumber value={stats.docs} />
-            <span className="section-caption">indexed</span>
+            <span className="section-caption">{copy.memory.docsUnit}</span>
           </span>
         </button>
 
@@ -410,9 +414,9 @@ export function MemoryView({
           <div className="m3-segmented">
             {(
               [
-                { id: "all", label: "All Entries" },
-                { id: "memories", label: `Memories (${memories.length})` },
-                { id: "glossaries", label: `Glossaries (${glossaries.length})` },
+                { id: "all", label: copy.memory.allEntriesTab },
+                { id: "memories", label: `${copy.memory.memoriesTab} (${memories.length})` },
+                { id: "glossaries", label: `${copy.memory.glossariesTab} (${glossaries.length})` },
               ] as { id: MemoryFilter; label: string }[]
             ).map((tab) => (
               <button
@@ -437,7 +441,7 @@ export function MemoryView({
               <span key={String(actionsExpanded)} className="icon-swap">
                 <Plus size={15} />
               </span>
-              {actionsExpanded ? "Hide Actions" : "Add Entry"}
+              {actionsExpanded ? copy.memory.hideActionsBtn : copy.memory.addEntryBtn}
             </button>
 
             {actionsExpanded && (
@@ -448,7 +452,7 @@ export function MemoryView({
                     className={`m3-btn ${openPanel === "ingest" ? "filled" : ""}`}
                     onClick={() => setOpenPanel((p) => (p === "ingest" ? "none" : "ingest"))}
                   >
-                    <Upload size={14} /> File or Schema
+                    <Upload size={14} /> {copy.memory.uploadFileBtn}
                   </button>
                 )}
                 <button
@@ -456,7 +460,7 @@ export function MemoryView({
                   className={`m3-btn ${openPanel === "memory" ? "filled" : ""}`}
                   onClick={() => setOpenPanel((p) => (p === "memory" ? "none" : "memory"))}
                 >
-                  <BookmarkPlus size={14} /> Save Memory
+                  <BookmarkPlus size={14} /> {copy.memory.saveMemBtn}
                 </button>
                 {isSuperadmin && (
                   <button
@@ -467,7 +471,7 @@ export function MemoryView({
                       setOpenPanel((p) => (p === "glossary" ? "none" : "glossary"));
                     }}
                   >
-                    <BookOpen size={14} /> Glossary Term
+                    <BookOpen size={14} /> {copy.memory.glossaryTermBtn}
                   </button>
                 )}
               </>
@@ -478,8 +482,7 @@ export function MemoryView({
         {!isSuperadmin && (
           <div className="section-caption">
             <Lock size={13} style={{ verticalAlign: "middle", marginRight: 5 }} />
-            Shared knowledge uploads and glossary edits require superadmin privileges. You can
-            save, reorder, search, and clear your personal memories below.
+            {copy.memory.nonAdminNotice}
           </div>
         )}
 
@@ -496,12 +499,10 @@ export function MemoryView({
               />
               <Upload size={22} color="var(--md-primary)" />
               <div style={{ fontWeight: 600, marginTop: 6 }}>
-                {ingesting
-                  ? "Parsing and Indexing into OpenViking LanceDB"
-                  : "Upload PDF, Excel (.xlsx), CSV, Word (.docx), SQL Schema, JSON, or SQLite DB"}
+                {ingesting ? copy.memory.uploadIndexing : copy.memory.uploadPrompt}
               </div>
               <div className="section-caption">
-                Files are validated by signature header (max 15 MB) before vector indexing.
+                {copy.memory.uploadLimitHint}
               </div>
             </label>
 
@@ -747,7 +748,7 @@ export function MemoryView({
             <div className="reorder-list">
               {filteredMemories.length > 0 && (
                 <div className="section-caption">
-                  Drag saved memory items by the handle to prioritize recall order.
+                  {copy.memory.dragHint}
                 </div>
               )}
               {filteredMemories.map((m) => {
@@ -806,7 +807,7 @@ export function MemoryView({
               })}
               {filteredMemories.length === 0 && (
                 <div className="section-caption" style={{ padding: 12 }}>
-                  No saved user memories match this view yet.
+                  {copy.memory.noMemoriesMatch}
                 </div>
               )}
             </div>
@@ -896,7 +897,7 @@ export function MemoryView({
                   {filteredDocs.length === 0 && filteredMemories.length === 0 && (
                     <tr>
                       <td colSpan={5} style={{ color: "var(--md-on-surface-variant)", padding: 20 }}>
-                        No matching documents or memories indexed yet.
+                        {copy.memory.noEntriesYet}
                       </td>
                     </tr>
                   )}

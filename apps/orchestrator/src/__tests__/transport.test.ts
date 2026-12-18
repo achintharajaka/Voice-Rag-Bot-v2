@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,10 +8,12 @@ import type { VoiceTransportRuntimeConfig } from "@voice-rag/shared";
 import type { OrchestratorConfig } from "../config.js";
 import { VoiceSessionOrchestrator } from "../session/voice-session-orchestrator.js";
 import { LocalPersistenceStore } from "../storage/local-store.js";
+import { AsteriskTransportAdapter } from "../transport/asterisk-adapter.js";
 import {
   decodeTelephonyAudioTo16k,
   encodeTtsAudioForTelephony,
 } from "../transport/audio-codec.js";
+import { OpenSipsTransportAdapter } from "../transport/opensips-adapter.js";
 import { VoiceTransportManager } from "../transport/transport-manager.js";
 import type { TelephonySessionSink } from "../transport/types.js";
 
@@ -349,6 +352,80 @@ describe("Voice Transport Layer, Telephony Codecs & Voice-Only Guardrails", () =
       await manager.stop();
     } finally {
       store.close();
+    }
+  });
+
+  it("handles Asterisk AudioSocket TCP frames (UUID, 8k->16k PCM, DTMF, hangup) and OpenSIPS MI health", async () => {
+    const adapter = new AsteriskTransportAdapter(
+      makeTransportConfig({
+        transport: "asterisk",
+        asteriskAudiosocketPort: 0,
+        asteriskAriUrl: "",
+      })
+    );
+    const events: string[] = [];
+    const framesIn: number[] = [];
+    adapter.onSessionEvent((e) => events.push(`${e.type}:${e.digits ?? e.callId}`));
+    adapter.onAudioIn((f) => framesIn.push(f.samples16k.length));
+
+    await adapter.connect();
+    const port = adapter.getListeningPort();
+    expect(port).toBeGreaterThan(0);
+
+    await new Promise<void>((resolve, reject) => {
+      const sock = net.createConnection({ host: "127.0.0.1", port }, () => {
+        const makeFrame = (kind: number, payload: Buffer) => {
+          const hdr = Buffer.allocUnsafe(3);
+          hdr[0] = kind;
+          hdr.writeUInt16BE(payload.length, 1);
+          return Buffer.concat([hdr, payload]);
+        };
+        const uuid = Buffer.alloc(16, 0xab);
+        const pcm8k = Buffer.alloc(320, 0x05); // 20ms @ 8kHz -> 320 samples @ 16kHz
+        const dtmf = Buffer.from("5", "ascii");
+        sock.write(
+          Buffer.concat([
+            makeFrame(0x01, uuid),
+            makeFrame(0x10, pcm8k),
+            makeFrame(0x03, dtmf),
+            makeFrame(0x00, Buffer.alloc(0)),
+          ])
+        );
+        setTimeout(() => {
+          sock.destroy();
+          resolve();
+        }, 60);
+      });
+      sock.on("error", reject);
+    });
+
+    expect(events.some((e) => e.startsWith("call_started:"))).toBe(true);
+    expect(events.some((e) => e === "dtmf:5")).toBe(true);
+    expect(events.some((e) => e.startsWith("call_ended:"))).toBe(true);
+    expect(framesIn[0]).toBe(320);
+
+    const h = await adapter.healthCheck();
+    expect(h.transport).toBe("asterisk");
+    expect(h.connected).toBe(true);
+    await adapter.disconnect();
+
+    // OpenSIPS MI JSON-RPC check
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, result: { Server: "OpenSIPS (3.4.0)" } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof fetch;
+    try {
+      const opensips = new OpenSipsTransportAdapter(
+        makeTransportConfig({ transport: "opensips", opensipsMiUrl: "http://127.0.0.1:8888/mi" })
+      );
+      const osHealth = await opensips.healthCheck();
+      expect(osHealth.transport).toBe("opensips");
+      expect(osHealth.sipBridge.detail).toContain("OpenSIPS");
+    } finally {
+      globalThis.fetch = originalFetch;
     }
   });
 });

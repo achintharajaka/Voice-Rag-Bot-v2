@@ -74,6 +74,7 @@ export class VoiceSessionOrchestrator {
   private turnEpoch = 0;
   private turnQueue: Promise<void> = Promise.resolve();
   private readonly learnedSignatures = new Set<string>();
+  private activeMemoryMode: "embedded" | "external_local" = "embedded";
 
   constructor(
     wsOrSink: WebSocket | TelephonySessionSink,
@@ -139,9 +140,16 @@ export class VoiceSessionOrchestrator {
   }
 
   async sendSystemStatus(): Promise<void> {
-    const [asrStatus, llmStatus, memStatus, transportHealth] = await Promise.all([
+    const [asrStatus, llmDetailed, memStatus, transportHealth] = await Promise.all([
       this.deps.asr.refreshHealth(),
-      this.deps.llm.refreshHealth(),
+      typeof this.deps.llm.getDetailedHealth === "function"
+        ? this.deps.llm.getDetailedHealth()
+        : this.deps.llm.refreshHealth().then((mode) => ({
+            mode,
+            configuredProvider: mode === "fallback_nllb" ? ("ollama" as const) : mode,
+            ok: mode !== "fallback_nllb",
+            detail: mode,
+          })),
       typeof this.deps.mcp.getMemoryEngineStatus === "function"
         ? this.deps.mcp.getMemoryEngineStatus().catch(() => null)
         : Promise.resolve(null),
@@ -151,6 +159,14 @@ export class VoiceSessionOrchestrator {
     ]);
     const ttsStatus = this.deps.tts.getStatus();
     const publicAi = this.deps.llm.getPublicSettings();
+    if (memStatus?.mode) {
+      this.activeMemoryMode = memStatus.mode;
+    }
+    const asrIssues: string[] = [];
+    if (asrStatus.whisperSi !== "ready") asrIssues.push(`SI:${asrStatus.whisperSi}`);
+    if (asrStatus.whisperTa !== "ready") asrIssues.push(`TA:${asrStatus.whisperTa}`);
+    if (asrStatus.whisperEn !== "ready") asrIssues.push(`EN:${asrStatus.whisperEn}`);
+
     this.sendJson({
       type: "system_status",
       services: {
@@ -160,7 +176,11 @@ export class VoiceSessionOrchestrator {
         whisperSi: asrStatus.whisperSi,
         whisperTa: asrStatus.whisperTa,
         whisperEn: asrStatus.whisperEn,
-        llm: this.aiConfigOverride?.provider ?? llmStatus,
+        asrDetail: asrIssues.length > 0 ? asrIssues.join(", ") : undefined,
+        llm: llmDetailed.mode,
+        llmOk: llmDetailed.ok,
+        llmProviderConfigured: this.aiConfigOverride?.provider ?? llmDetailed.configuredProvider,
+        llmDetail: llmDetailed.detail,
         llmModel: this.aiConfigOverride?.model ?? publicAi.active.model,
         ttsSi: ttsStatus.ttsSi,
         ttsTa: ttsStatus.ttsTa,
@@ -169,8 +189,16 @@ export class VoiceSessionOrchestrator {
         memoryEngine: memStatus?.engine ?? "openviking",
         memoryEngineMode: memStatus?.mode ?? "embedded",
         memoryExternalOk: memStatus?.externalConnected ?? true,
+        memoryDetail:
+          memStatus && memStatus.mode === "external_local" && !memStatus.externalConnected
+            ? memStatus.hasApiKey === false && memStatus.engine === "supermemory"
+              ? "Supermemory API key not configured (MIT fallback active)"
+              : "External memory endpoint unreachable (MIT fallback active)"
+            : undefined,
         voiceTransport: transportHealth?.transport,
         voiceTransportOk: transportHealth?.connected,
+        voiceTransportDetail:
+          transportHealth?.sipBridge.detail || transportHealth?.livekit.detail,
         sipBridgeOk: transportHealth?.sipBridge.ok,
         pbxRegistered: transportHealth?.pbxRegistered.ok,
       },
@@ -444,6 +472,12 @@ export class VoiceSessionOrchestrator {
       });
 
       const isConversation = params.interactionMode === "conversation";
+      const currentMemMode =
+        this.deps.localStore?.getMemoryEngineConfig()?.mode ?? this.activeMemoryMode;
+      const effectiveMcpTimeoutMs =
+        currentMemMode === "external_local"
+          ? Math.max(this.deps.config.mcpTimeoutMs, 2800)
+          : this.deps.config.mcpTimeoutMs;
       const mcpPromise = this.deps.mcp.retrieveContextWithWatchdog(
         {
           session_id: this.sessionId,
@@ -455,7 +489,7 @@ export class VoiceSessionOrchestrator {
           top_k: 5,
           interaction_mode: params.interactionMode,
         },
-        this.deps.config.mcpTimeoutMs
+        effectiveMcpTimeoutMs
       );
 
       const nmtPromise = isConversation

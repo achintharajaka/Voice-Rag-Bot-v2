@@ -348,7 +348,11 @@ async function setupAsr() {
     "https://huggingface.co/Pomni/whisper-tamil-small-ggml-allquants/resolve/main/ggml-tamil-small-q5_1.bin",
     path.join(asrDir, "ggml-tamil-small-q5_1.bin")
   );
-  console.log("[ok]   Sinhala, Tamil & multilingual English Whisper GGML models ready");
+  await downloadFile(
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin",
+    path.join(asrDir, "ggml-base.en-q5_1.bin")
+  );
+  console.log("[ok]   Sinhala, Tamil & English Whisper GGML models ready");
 }
 
 async function setupHfModels() {

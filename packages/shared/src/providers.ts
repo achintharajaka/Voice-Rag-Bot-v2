@@ -23,6 +23,51 @@ export const VOICE_TRANSPORT_CATALOG: Record<VoiceTransportId, VoiceTransportPre
     ],
     supportsSip: true,
   },
+  asterisk: {
+    id: "asterisk",
+    label: "Asterisk / FreePBX (AudioSocket + ARI)",
+    license: "GPLv2 Open Telephony",
+    defaultUrl: "tcp://127.0.0.1:9092",
+    tagline: "Direct Asterisk chan_audiosocket PCM + ARI Call Control",
+    description:
+      "Streams low-latency 8kHz/16kHz PCM directly from Asterisk or FreePBX AudioSocket(uuid, host:port) dialplan plus ARI HTTP call transfer, DTMF, and hangup — or trunks via LiveKit SIP.",
+    features: [
+      "Asterisk chan_audiosocket TCP",
+      "ARI redirect / hangup / DTMF",
+      "PJSIP & FreePBX compatible",
+    ],
+    supportsSip: true,
+  },
+  freeswitch: {
+    id: "freeswitch",
+    label: "FreeSWITCH (mod_audio_stream + ESL)",
+    license: "MPL-1.1 Open Telephony",
+    defaultUrl: "ws://127.0.0.1:3456/ws/freeswitch",
+    tagline: "Dedicated FreeSWITCH mod_audio_stream WS + ESL TCP Control",
+    description:
+      "Receives bidirectional 8kHz/16kHz audio streams from FreeSWITCH mod_audio_stream and executes uuid_transfer, uuid_kill, and uuid_send_dtmf over FreeSWITCH Event Socket (ESL).",
+    features: [
+      "FreeSWITCH mod_audio_stream",
+      "ESL TCP :8021 call control",
+      "PCMU/PCMA 8kHz & L16 16kHz",
+    ],
+    supportsSip: true,
+  },
+  opensips: {
+    id: "opensips",
+    label: "OpenSIPS SIP Proxy / SBC + Media Bridge",
+    license: "GPLv2 Carrier SIP Proxy",
+    defaultUrl: "http://127.0.0.1:8888/mi",
+    tagline: "OpenSIPS Signaling Proxy / Registrar + mi_http + LiveKit SIP",
+    description:
+      "Integrates OpenSIPS as an upstream SIP proxy, registrar, and DID router via mi_http JSON-RPC in front of LiveKit SIP (or FreeSWITCH/Asterisk) for carrier-scale SIP routing.",
+    features: [
+      "OpenSIPS mi_http monitoring",
+      "DID routing & SIP registrar",
+      "Dialogs & REFER call control",
+    ],
+    supportsSip: true,
+  },
   pipecat: {
     id: "pipecat",
     label: "Pipecat Voice Pipeline",
@@ -40,14 +85,14 @@ export const VOICE_TRANSPORT_CATALOG: Record<VoiceTransportId, VoiceTransportPre
   },
   jambonz: {
     id: "jambonz",
-    label: "Jambonz / FreeSWITCH",
-    license: "MIT / MPL-1.1 Open Telephony",
+    label: "Jambonz WebSocket Listen",
+    license: "MIT Open Telephony",
     defaultUrl: "ws://127.0.0.1:3001",
-    tagline: "Jambonz WebSocket Listen or FreeSWITCH mod_audio_stream",
+    tagline: "Jambonz WebSocket Audio & Call Verbs",
     description:
-      "Bridges SIP/PSTN calls from self-hosted Jambonz or FreeSWITCH mod_audio_stream with L16/PCMU/PCMA resampling, transfer, hangup, and DTMF control.",
+      "Bridges SIP/PSTN calls from self-hosted Jambonz listen verbs with L16/PCMU/PCMA resampling, transfer, hangup, and DTMF control.",
     features: [
-      "Jambonz WS & mod_audio_stream",
+      "Jambonz WS listen bridge",
       "PCMU/PCMA 8kHz <-> 16kHz",
       "SIP transfer & DTMF hooks",
     ],
@@ -102,15 +147,17 @@ export const MEMORY_ENGINE_CATALOG: Record<MemoryEngineId, MemoryEnginePreset> =
   supermemory: {
     id: "supermemory",
     label: "Supermemory Graph",
-    license: "MIT Open Source (supermemoryai/supermemory architecture)",
+    license: "MIT Open Source / Cloud API",
     defaultExternalUrl: "http://127.0.0.1:6767",
+    defaultCloudUrl: "https://api.supermemory.ai",
+    supportsApiKey: true,
     tagline: "Memory Graph, Static+Dynamic User Profile & Contradiction Superseding",
     description:
-      "Free local MIT Memory Graph maintaining an instant Static+Dynamic user profile, entity edges, hybrid chunk+memory search, and automatic outdated fact superseding.",
+      "Connect to Supermemory Cloud (api.supermemory.ai) using your Supermemory API key, run a self-hosted daemon, or use the built-in MIT Memory Graph offline.",
     features: [
+      "Supermemory Cloud API key & v5 /ns/*",
       "Static + Dynamic user profile synthesis",
-      "Fact graph & automatic forgetting/superseding",
-      "Hybrid memory + chunk retrieval (MIT local)",
+      "Fact graph & automatic superseding",
     ],
   },
 };
@@ -154,9 +201,11 @@ export const PROVIDER_CATALOG: Record<AiProviderId, ProviderPreset> = {
     requiresApiKey: true,
     defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
     defaultModels: [
-      "gemini-2.5-flash",
+      "gemini-3.5-flash-lite",
+      "gemini-3.5-flash",
+      "gemini-3-flash-preview",
+      "gemini-4-hydrogen",
       "gemini-2.5-pro",
-      "gemini-2.5-flash-lite",
     ],
     description: "Google Gemini models via Gemini REST streaming API.",
   },

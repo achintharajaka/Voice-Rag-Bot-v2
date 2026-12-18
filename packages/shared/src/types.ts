@@ -1,4 +1,5 @@
 export type LangCode = "sin_Sinh" | "tam_Taml" | "eng_Latn";
+export type UiLanguage = "en" | "si" | "ta";
 export type DomainMode = "medical" | "legal" | "civic" | "general";
 export type DialectHint = "standard" | "jaffna_ta" | "upcountry";
 export type ChannelMode = "dual" | "auto";
@@ -9,7 +10,14 @@ export type ReplyLanguageMode = "auto" | LangCode;
 export type MemoryEngineId = "openviking" | "hindsight" | "supermemory";
 export type MemoryEngineMode = "embedded" | "external_local";
 
-export type VoiceTransportId = "livekit" | "pipecat" | "jambonz" | "browser_ws";
+export type VoiceTransportId =
+  | "livekit"
+  | "asterisk"
+  | "freeswitch"
+  | "opensips"
+  | "pipecat"
+  | "jambonz"
+  | "browser_ws";
 export type TelephonyCodec = "opus" | "pcmu" | "pcma" | "pcm16";
 
 export interface VoiceTransportPreset {
@@ -37,6 +45,14 @@ export interface VoiceTransportRuntimeConfig {
   pipecatUrl: string;
   jambonzWsUrl: string;
   codecPreference?: TelephonyCodec;
+  asteriskAudiosocketPort?: number;
+  asteriskAriUrl?: string;
+  asteriskAriUsername?: string;
+  asteriskAriPassword?: string;
+  freeswitchEslHost?: string;
+  freeswitchEslPort?: number;
+  freeswitchEslPassword?: string;
+  opensipsMiUrl?: string;
 }
 
 export interface VoiceTransportPublicConfig {
@@ -55,6 +71,16 @@ export interface VoiceTransportPublicConfig {
   pipecatUrl: string;
   jambonzWsUrl: string;
   codecPreference: TelephonyCodec;
+  asteriskAudiosocketPort?: number;
+  asteriskAriUrl?: string;
+  asteriskAriUsername?: string;
+  hasAsteriskAriPassword?: boolean;
+  asteriskAriPasswordHint?: string;
+  freeswitchEslHost?: string;
+  freeswitchEslPort?: number;
+  hasFreeswitchEslPassword?: boolean;
+  freeswitchEslPasswordHint?: string;
+  opensipsMiUrl?: string;
 }
 
 export interface VoiceTransportComponentStatus {
@@ -86,6 +112,8 @@ export interface MemoryEngineRuntimeConfig {
   engine: MemoryEngineId;
   mode: MemoryEngineMode;
   externalUrl?: string;
+  apiKey?: string;
+  namespace?: string;
 }
 
 export interface MemoryEnginePreset {
@@ -93,6 +121,8 @@ export interface MemoryEnginePreset {
   label: string;
   license: string;
   defaultExternalUrl: string;
+  defaultCloudUrl?: string;
+  supportsApiKey?: boolean;
   tagline: string;
   description: string;
   features: string[];
@@ -319,16 +349,22 @@ export interface SubsystemHealth {
   whisperTa: "ready" | "onnx_fallback" | "offline";
   whisperEn: "ready" | "shared_multilingual" | "onnx_fallback" | "offline";
   llm: AiProviderId | "fallback_nllb";
+  llmOk?: boolean;
+  llmProviderConfigured?: AiProviderId;
+  llmDetail?: string;
   llmModel?: string;
   ttsSi: boolean;
   ttsTa: boolean;
   ttsEn: boolean;
   ttsVoices: Record<LangCode, VoiceAvailability>;
+  asrDetail?: string;
   memoryEngine?: MemoryEngineId;
   memoryEngineMode?: MemoryEngineMode;
   memoryExternalOk?: boolean;
+  memoryDetail?: string;
   voiceTransport?: VoiceTransportId;
   voiceTransportOk?: boolean;
+  voiceTransportDetail?: string;
   sipBridgeOk?: boolean;
   pbxRegistered?: boolean;
 }
@@ -395,4 +431,5 @@ export interface UserPreferences {
   halfDuplexGuard?: boolean;
   autoLearnEnabled?: boolean;
   memoryEngine?: MemoryEngineId;
+  uiLanguage?: UiLanguage;
 }

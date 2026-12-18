@@ -14,9 +14,12 @@ import type { NllbTranslator } from "../nmt/nllb-translator.js";
 import { VoiceSessionOrchestrator } from "../session/voice-session-orchestrator.js";
 import type { LocalPersistenceStore } from "../storage/local-store.js";
 import type { DualTtsEngine } from "../tts/tts-engine.js";
+import { AsteriskTransportAdapter } from "./asterisk-adapter.js";
 import { BrowserWsTransportAdapter } from "./browser-ws-adapter.js";
+import { FreeSwitchTransportAdapter } from "./freeswitch-adapter.js";
 import { JambonzTransportAdapter, type TelephonyEngineFlavor } from "./jambonz-adapter.js";
 import { LiveKitTransportAdapter } from "./livekit-adapter.js";
+import { OpenSipsTransportAdapter } from "./opensips-adapter.js";
 import { PipecatTransportAdapter } from "./pipecat-adapter.js";
 import type {
   TelephonySessionSink,
@@ -61,6 +64,12 @@ export class VoiceTransportManager {
     switch (cfg.transport) {
       case "livekit":
         return new LiveKitTransportAdapter(cfg);
+      case "asterisk":
+        return new AsteriskTransportAdapter(cfg);
+      case "freeswitch":
+        return new FreeSwitchTransportAdapter(cfg);
+      case "opensips":
+        return new OpenSipsTransportAdapter(cfg);
       case "pipecat":
         return new PipecatTransportAdapter(cfg);
       case "jambonz":
@@ -245,6 +254,13 @@ export class VoiceTransportManager {
       this.activeAdapter.attachWebSocket(ws, opts?.callId);
       return true;
     }
+    if (
+      (target === "freeswitch" || target === "jambonz") &&
+      this.activeAdapter instanceof FreeSwitchTransportAdapter
+    ) {
+      this.activeAdapter.attachWebSocket(ws, opts);
+      return true;
+    }
     if (target === "jambonz" && this.activeAdapter instanceof JambonzTransportAdapter) {
       this.activeAdapter.attachWebSocket(ws, opts);
       return true;
@@ -320,32 +336,38 @@ export class VoiceTransportManager {
   }
 
   async testConnection(overrideConfig?: Partial<VoiceTransportRuntimeConfig>): Promise<VoiceTransportHealth> {
+    const merged: VoiceTransportRuntimeConfig = {
+      ...this.runtimeConfig,
+      ...overrideConfig,
+      livekitApiSecret:
+        overrideConfig?.livekitApiSecret?.trim() || this.runtimeConfig.livekitApiSecret,
+      pbxSipPassword:
+        overrideConfig?.pbxSipPassword?.trim() || this.runtimeConfig.pbxSipPassword,
+      asteriskAriPassword:
+        overrideConfig?.asteriskAriPassword?.trim() || this.runtimeConfig.asteriskAriPassword,
+      freeswitchEslPassword:
+        overrideConfig?.freeswitchEslPassword?.trim() || this.runtimeConfig.freeswitchEslPassword,
+    };
+
     if (!overrideConfig || overrideConfig.transport === this.activeAdapter.id) {
-      const merged: VoiceTransportRuntimeConfig = {
-        ...this.runtimeConfig,
-        ...overrideConfig,
-        livekitApiSecret:
-          overrideConfig?.livekitApiSecret?.trim() || this.runtimeConfig.livekitApiSecret,
-        pbxSipPassword:
-          overrideConfig?.pbxSipPassword?.trim() || this.runtimeConfig.pbxSipPassword,
-      };
+      if (this.activeAdapter instanceof AsteriskTransportAdapter) {
+        this.activeAdapter.updateConfig(merged);
+        return this.activeAdapter.healthCheck();
+      }
       const tempAdapter = this.createAdapter(merged);
       if (tempAdapter instanceof LiveKitTransportAdapter) {
-        // Test trunk reachability cleanly
         await tempAdapter.ensureSipTrunks().catch(() => undefined);
       }
       return tempAdapter.healthCheck();
     }
 
-    const tempCfg: VoiceTransportRuntimeConfig = {
-      ...this.runtimeConfig,
-      ...overrideConfig,
-      livekitApiSecret:
-        overrideConfig.livekitApiSecret?.trim() || this.runtimeConfig.livekitApiSecret,
-      pbxSipPassword:
-        overrideConfig.pbxSipPassword?.trim() || this.runtimeConfig.pbxSipPassword,
-    };
-    const tempAdapter = this.createAdapter(tempCfg);
+    const tempAdapter = this.createAdapter(merged);
+    if (tempAdapter instanceof AsteriskTransportAdapter) {
+      await tempAdapter.connect();
+      const health = await tempAdapter.healthCheck();
+      await tempAdapter.disconnect();
+      return health;
+    }
     return tempAdapter.healthCheck();
   }
 }

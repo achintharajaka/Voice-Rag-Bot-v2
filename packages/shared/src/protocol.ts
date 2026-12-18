@@ -12,6 +12,7 @@ import type {
 } from "./types.js";
 
 export const LangCodeSchema = z.enum(["sin_Sinh", "tam_Taml", "eng_Latn"]);
+export const UiLanguageSchema = z.enum(["en", "si", "ta"]);
 export const DomainModeSchema = z.enum(["medical", "legal", "civic", "general"]);
 export const DialectHintSchema = z.enum(["standard", "jaffna_ta", "upcountry"]);
 export const ChannelModeSchema = z.enum(["dual", "auto"]);
@@ -24,8 +25,18 @@ export const MemoryEngineRuntimeConfigSchema = z.object({
   engine: MemoryEngineIdSchema,
   mode: MemoryEngineModeSchema.optional().default("embedded"),
   externalUrl: z.string().max(400).optional(),
+  apiKey: z.string().max(400).optional(),
+  namespace: z.string().max(120).optional(),
 });
-export const VoiceTransportIdSchema = z.enum(["livekit", "pipecat", "jambonz", "browser_ws"]);
+export const VoiceTransportIdSchema = z.enum([
+  "livekit",
+  "asterisk",
+  "freeswitch",
+  "opensips",
+  "pipecat",
+  "jambonz",
+  "browser_ws",
+]);
 export const TelephonyCodecSchema = z.enum(["opus", "pcmu", "pcma", "pcm16"]);
 export const VoiceTransportConfigSchema = z.object({
   transport: VoiceTransportIdSchema,
@@ -41,6 +52,14 @@ export const VoiceTransportConfigSchema = z.object({
   pipecatUrl: z.string().max(400).optional(),
   jambonzWsUrl: z.string().max(400).optional(),
   codecPreference: TelephonyCodecSchema.optional(),
+  asteriskAudiosocketPort: z.number().int().min(1).max(65535).optional(),
+  asteriskAriUrl: z.string().max(400).optional(),
+  asteriskAriUsername: z.string().max(160).optional(),
+  asteriskAriPassword: z.string().max(400).optional(),
+  freeswitchEslHost: z.string().max(250).optional(),
+  freeswitchEslPort: z.number().int().min(1).max(65535).optional(),
+  freeswitchEslPassword: z.string().max(400).optional(),
+  opensipsMiUrl: z.string().max(400).optional(),
 });
 export const AiProviderIdSchema = z.enum([
   "ollama",
