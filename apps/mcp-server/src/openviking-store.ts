@@ -8,6 +8,14 @@ import {
   buildMemoryUri,
   buildSessionTurnsUri,
   type AppendSessionTurnInput,
+  type BackupDocumentChunkRecord,
+  type BackupHindsightObservationRecord,
+  type BackupHindsightUnitRecord,
+  type BackupMemoryEngineSettingsSnapshot,
+  type BackupMemoryItem,
+  type BackupRestoreMode,
+  type BackupSupermemoryEdgeRecord,
+  type BackupSupermemoryProfileRecord,
   type DialectHint,
   type DomainMode,
   type GlossaryMatchSummary,
@@ -22,6 +30,7 @@ import {
   type MemoryRecord,
   type RetrieveContextInput,
   type RetrieveContextResult,
+  type SessionTurnRecord,
   type SessionTurnSummary,
 } from "@voice-rag/shared";
 import type { EmbeddingProvider } from "./embeddings.js";
@@ -94,6 +103,29 @@ function assertSafeIdentifier(value: string, fieldName: string): string {
     throw new Error(`Invalid identifier for ${fieldName}`);
   }
   return trimmed;
+}
+
+function roundVector(vec: unknown): number[] | undefined {
+  if (!Array.isArray(vec) || vec.length === 0) return undefined;
+  const out = new Array<number>(vec.length);
+  for (let i = 0; i < vec.length; i++) {
+    const v = Number(vec[i]);
+    if (!Number.isFinite(v)) return undefined;
+    out[i] = Math.round(v * 1e6) / 1e6;
+  }
+  return out;
+}
+
+async function deleteRowsByIds(
+  table: lancedb.Table,
+  column: string,
+  ids: Iterable<string>
+): Promise<void> {
+  const unique = Array.from(new Set(ids)).map((id) => escapeSql(id));
+  for (let i = 0; i < unique.length; i += 50) {
+    const slice = unique.slice(i, i + 50);
+    await table.delete(`${column} IN (${slice.map((s) => `'${s}'`).join(", ")})`);
+  }
 }
 
 function normalizeForMatch(text: string): string {
@@ -944,6 +976,396 @@ export class OpenVikingStore {
       removedDocuments,
       removedMemories,
       removedCustomGlossaries,
+    };
+  }
+
+  private async resolveVectorsForImport<T>(
+    items: T[],
+    getStoredVector: (item: T) => unknown,
+    getTextForEmbedding: (item: T) => string
+  ): Promise<number[][]> {
+    if (items.length === 0) return [];
+    const probe = await this.embeddings.embed("dimension probe");
+    const expectedDim = probe.length;
+    const resolved: (number[] | null)[] = new Array(items.length).fill(null);
+    const missingIndices: number[] = [];
+    const missingTexts: string[] = [];
+
+    for (let i = 0; i < items.length; i++) {
+      const candidate = roundVector(getStoredVector(items[i]!));
+      if (candidate && candidate.length === expectedDim) {
+        resolved[i] = candidate;
+      } else {
+        missingIndices.push(i);
+        missingTexts.push(getTextForEmbedding(items[i]!));
+      }
+    }
+
+    if (missingTexts.length > 0) {
+      const embedded = await this.embeddings.embedBatch(missingTexts);
+      for (let j = 0; j < missingIndices.length; j++) {
+        resolved[missingIndices[j]!] = embedded[j]!;
+      }
+    }
+
+    return resolved as number[][];
+  }
+
+  async exportBackupData(params?: {
+    scope?: "system" | "user";
+    allowedMemoryIds?: string[];
+    allowedSessionIds?: string[];
+  }): Promise<{
+    documents: BackupDocumentChunkRecord[];
+    memories: BackupMemoryItem[];
+    customGlossaries: GlossaryRecord[];
+    mcpSessionTurns: SessionTurnRecord[];
+    memoryEngineConfig: BackupMemoryEngineSettingsSnapshot | null;
+    hindsightUnits: BackupHindsightUnitRecord[];
+    hindsightObservations: BackupHindsightObservationRecord[];
+    supermemoryProfiles: BackupSupermemoryProfileRecord[];
+    supermemoryEdges: BackupSupermemoryEdgeRecord[];
+  }> {
+    await this.init();
+    const isUserScope = params?.scope === "user";
+
+    let documents: BackupDocumentChunkRecord[] = [];
+    if (!isUserScope && this.documentsTable) {
+      const docRows = (await this.documentsTable.query().toArray()) as StoredDocumentRow[];
+      documents = docRows
+        .map((r) => ({
+          chunk_id: r.chunk_id,
+          source_id: r.source_id,
+          source_name: r.source_name,
+          source_type: r.source_type,
+          uri: r.uri,
+          chunk_index: r.chunk_index,
+          content: r.content,
+          created_at: r.created_at,
+          vector: roundVector(r.vector),
+        }))
+        .sort((a, b) => a.created_at - b.created_at || a.chunk_index - b.chunk_index);
+    }
+
+    let memories: BackupMemoryItem[] = [];
+    if (this.memoriesTable) {
+      const allowedMemSet = isUserScope
+        ? new Set(params?.allowedMemoryIds ?? [])
+        : null;
+      const memRows = (await this.memoriesTable.query().toArray()) as StoredMemoryRow[];
+      memories = memRows
+        .filter((r) => (!allowedMemSet ? true : allowedMemSet.has(r.memory_id)))
+        .map((r) => ({
+          ...toMemoryRecord(r),
+          vector: roundVector(r.vector),
+        }))
+        .sort((a, b) => b.timestamp - a.timestamp);
+    }
+
+    const seedIds = new Set(SEED_GLOSSARIES.map((g) => g.id));
+    const customGlossaries: GlossaryRecord[] = isUserScope
+      ? []
+      : this.glossaryCache
+          .filter((g) => !seedIds.has(g.id))
+          .map((g) => ({
+            id: g.id,
+            uri: g.uri,
+            domain: g.domain,
+            dialect: g.dialect,
+            sinhala_term: g.sinhala_term,
+            tamil_standard: g.tamil_standard,
+            tamil_dialect: g.tamil_dialect,
+            english_alias: g.english_alias,
+            context_note: g.context_note,
+            vector: roundVector(g.vector),
+          }));
+
+    let mcpSessionTurns: SessionTurnRecord[] = [];
+    if (this.turnsTable) {
+      const allowedSessSet =
+        isUserScope && params?.allowedSessionIds
+          ? new Set(params.allowedSessionIds)
+          : isUserScope
+            ? new Set<string>()
+            : null;
+      const turnRows = (await this.turnsTable.query().toArray()) as StoredTurnRow[];
+      mcpSessionTurns = turnRows
+        .filter((r) => (!allowedSessSet ? true : allowedSessSet.has(r.session_id)))
+        .map((r) => ({
+          ...toSessionTurnSummary(r),
+          session_id: r.session_id,
+          vector: roundVector(r.vector),
+        }))
+        .sort((a, b) => a.timestamp - b.timestamp || a.turn_index - b.turn_index);
+    }
+
+    const engineState =
+      !isUserScope && this.memoryEngines ? this.memoryEngines.exportBackupState() : null;
+
+    return {
+      documents,
+      memories,
+      customGlossaries,
+      mcpSessionTurns,
+      memoryEngineConfig: engineState?.config ?? null,
+      hindsightUnits: engineState?.hindsightUnits ?? [],
+      hindsightObservations: engineState?.hindsightObservations ?? [],
+      supermemoryProfiles: engineState?.supermemoryProfiles ?? [],
+      supermemoryEdges: engineState?.supermemoryEdges ?? [],
+    };
+  }
+
+  async importBackupData(params: {
+    mode: BackupRestoreMode;
+    scope: "system" | "user";
+    restoreSettings: boolean;
+    restoreMemory: boolean;
+    existingOwnedMemoryIds?: string[];
+    existingOwnedSessionIds?: string[];
+    documents?: BackupDocumentChunkRecord[];
+    memories?: BackupMemoryItem[];
+    customGlossaries?: GlossaryRecord[];
+    mcpSessionTurns?: SessionTurnRecord[];
+    memoryEngineConfig?: BackupMemoryEngineSettingsSnapshot | null;
+    hindsightUnits?: BackupHindsightUnitRecord[];
+    hindsightObservations?: BackupHindsightObservationRecord[];
+    supermemoryProfiles?: BackupSupermemoryProfileRecord[];
+    supermemoryEdges?: BackupSupermemoryEdgeRecord[];
+  }): Promise<{
+    documentsRestored: number;
+    documentChunksRestored: number;
+    memoriesRestored: number;
+    glossariesRestored: number;
+    mcpTurnsRestored: number;
+    hindsightUnitsRestored: number;
+    supermemoryFactsRestored: number;
+  }> {
+    await this.init();
+    if (!this.db) throw new Error("LanceDB not initialized");
+
+    const isUserScope = params.scope === "user";
+
+    if (params.restoreMemory && params.mode === "replace") {
+      if (!isUserScope) {
+        await this.purgeAllData();
+      } else {
+        const memIds = (params.existingOwnedMemoryIds ?? []).map((id) =>
+          assertSafeIdentifier(id, "existingOwnedMemoryIds")
+        );
+        if (this.memoriesTable && memIds.length > 0) {
+          await deleteRowsByIds(this.memoriesTable, "memory_id", memIds);
+          for (const id of memIds) this.memoryEngines?.deleteMemory(id);
+        }
+        const sessIds = (params.existingOwnedSessionIds ?? []).map((id) =>
+          assertSafeIdentifier(id, "existingOwnedSessionIds")
+        );
+        if (this.turnsTable && sessIds.length > 0) {
+          await deleteRowsByIds(this.turnsTable, "session_id", sessIds);
+          for (const sid of sessIds) this.memoryEngines?.purgeSession(sid);
+        }
+      }
+    }
+
+    let documentsRestored = 0;
+    let documentChunksRestored = 0;
+    let memoriesRestored = 0;
+    let glossariesRestored = 0;
+    let mcpTurnsRestored = 0;
+
+    if (params.restoreMemory) {
+      // 1. Restore knowledge document chunks (system scope only)
+      const incomingDocs = !isUserScope ? (params.documents ?? []) : [];
+      if (incomingDocs.length > 0) {
+        const vectors = await this.resolveVectorsForImport(
+          incomingDocs,
+          (d) => d.vector,
+          (d) => d.content
+        );
+        const docRows: StoredDocumentRow[] = incomingDocs.map((d, idx) => {
+          const sourceId = assertSafeIdentifier(d.source_id, "document.source_id");
+          const chunkId = assertSafeIdentifier(d.chunk_id, "document.chunk_id");
+          return {
+            chunk_id: chunkId,
+            source_id: sourceId,
+            source_name: sanitizeSourceName(d.source_name),
+            source_type: d.source_type ?? "text",
+            uri: d.uri || buildKnowledgeUri(sourceId),
+            chunk_index: Number(d.chunk_index) || 0,
+            content: String(d.content ?? ""),
+            created_at: Number(d.created_at) || Date.now(),
+            vector: vectors[idx]!,
+          };
+        });
+        const sourceIds = new Set(docRows.map((r) => r.source_id));
+        if (this.documentsTable && params.mode === "merge") {
+          await deleteRowsByIds(this.documentsTable, "source_id", sourceIds);
+        }
+        if (!this.documentsTable) {
+          this.documentsTable = await this.db.createTable(DOCUMENTS_TABLE, docRows);
+        } else {
+          await this.documentsTable.add(docRows);
+        }
+        documentsRestored = sourceIds.size;
+        documentChunksRestored = docRows.length;
+      }
+
+      // 2. Restore persistent memories
+      const incomingMemories = params.memories ?? [];
+      if (incomingMemories.length > 0) {
+        const vectors = await this.resolveVectorsForImport(
+          incomingMemories,
+          (m) => m.vector,
+          (m) => `${m.title} ${m.content} ${(m.tags ?? []).join(" ")}`
+        );
+        const memRows: StoredMemoryRow[] = incomingMemories.map((m, idx) => {
+          const memId = assertSafeIdentifier(m.memory_id, "memory.memory_id");
+          const sessId = assertSafeIdentifier(m.session_id || "imported", "memory.session_id");
+          return {
+            memory_id: memId,
+            session_id: sessId,
+            uri: m.uri || buildMemoryUri(memId),
+            title: String(m.title ?? "").slice(0, 140),
+            content: String(m.content ?? "").slice(0, 2000),
+            tags_json: JSON.stringify(Array.isArray(m.tags) ? m.tags : []),
+            lang: m.lang ?? "",
+            timestamp: Number(m.timestamp) || Date.now(),
+            vector: vectors[idx]!,
+          };
+        });
+        if (this.memoriesTable && params.mode === "merge") {
+          await deleteRowsByIds(
+            this.memoriesTable,
+            "memory_id",
+            memRows.map((r) => r.memory_id)
+          );
+        }
+        if (!this.memoriesTable) {
+          this.memoriesTable = await this.db.createTable(MEMORIES_TABLE, memRows);
+        } else {
+          await this.memoriesTable.add(memRows);
+        }
+        if (this.memoryEngines && (isUserScope || (params.hindsightUnits ?? []).length === 0)) {
+          for (let i = 0; i < memRows.length; i++) {
+            const row = memRows[i]!;
+            const raw = incomingMemories[i]!;
+            await this.memoryEngines.onMemorySaved(
+              {
+                memoryId: row.memory_id,
+                sessionId: row.session_id,
+                title: row.title,
+                content: row.content,
+                tags: Array.isArray(raw.tags) ? raw.tags : [],
+                lang: raw.lang,
+                timestamp: row.timestamp,
+              },
+              row.vector
+            );
+          }
+        }
+        memoriesRestored = memRows.length;
+      }
+
+      // 3. Restore custom glossaries (system scope only)
+      const incomingGlossaries = !isUserScope ? (params.customGlossaries ?? []) : [];
+      if (incomingGlossaries.length > 0 && this.glossariesTable) {
+        const vectors = await this.resolveVectorsForImport(
+          incomingGlossaries,
+          (g) => g.vector,
+          (g) =>
+            `${g.domain} ${g.dialect} ${g.sinhala_term} | ${g.tamil_standard} | ${g.tamil_dialect} | ${g.english_alias} | ${g.context_note}`
+        );
+        const glossaryRows: StoredGlossaryRow[] = incomingGlossaries.map((g, idx) => {
+          const gid = assertSafeIdentifier(g.id, "glossary.id");
+          return {
+            id: gid,
+            uri: g.uri || buildGlossaryUri(g.domain, g.dialect),
+            domain: g.domain,
+            dialect: g.dialect,
+            sinhala_term: String(g.sinhala_term ?? ""),
+            tamil_standard: String(g.tamil_standard ?? ""),
+            tamil_dialect: String(g.tamil_dialect ?? ""),
+            english_alias: String(g.english_alias ?? ""),
+            context_note: String(g.context_note ?? ""),
+            vector: vectors[idx]!,
+          };
+        });
+        const importedIds = new Set(glossaryRows.map((r) => r.id));
+        await deleteRowsByIds(this.glossariesTable, "id", importedIds);
+        await this.glossariesTable.add(glossaryRows);
+        this.glossaryCache = [
+          ...this.glossaryCache.filter((g) => !importedIds.has(g.id)),
+          ...glossaryRows,
+        ];
+        glossariesRestored = glossaryRows.length;
+      }
+
+      // 4. Restore MCP session turns
+      const incomingTurns = params.mcpSessionTurns ?? [];
+      if (incomingTurns.length > 0) {
+        const vectors = await this.resolveVectorsForImport(
+          incomingTurns,
+          (t) => t.vector,
+          (t) => `${t.raw_asr_text} ${t.refined_target_text}`
+        );
+        const turnRows: StoredTurnRow[] = incomingTurns.map((t, idx) => {
+          const tid = assertSafeIdentifier(t.turn_id, "turn.turn_id");
+          const sid = assertSafeIdentifier(t.session_id, "turn.session_id");
+          return {
+            turn_id: tid,
+            session_id: sid,
+            turn_index: Number(t.turn_index) || 1,
+            timestamp: Number(t.timestamp) || Date.now(),
+            src_lang: t.src_lang,
+            tgt_lang: t.tgt_lang,
+            raw_asr_text: String(t.raw_asr_text ?? ""),
+            refined_target_text: String(t.refined_target_text ?? ""),
+            applied_glossary_ids_json: JSON.stringify(
+              Array.isArray(t.applied_glossary_ids) ? t.applied_glossary_ids : []
+            ),
+            vector: vectors[idx]!,
+          };
+        });
+        if (this.turnsTable && params.mode === "merge") {
+          await deleteRowsByIds(
+            this.turnsTable,
+            "turn_id",
+            turnRows.map((r) => r.turn_id)
+          );
+        }
+        if (!this.turnsTable) {
+          this.turnsTable = await this.db.createTable(TURNS_TABLE, turnRows);
+        } else {
+          await this.turnsTable.add(turnRows);
+        }
+        mcpTurnsRestored = turnRows.length;
+      }
+    }
+
+    let hindsightUnitsRestored = 0;
+    let supermemoryFactsRestored = 0;
+    if (!isUserScope && this.memoryEngines) {
+      const engineRes = this.memoryEngines.restoreBackupState({
+        mode: params.mode,
+        restoreSettings: params.restoreSettings,
+        restoreMemory: params.restoreMemory,
+        config: params.memoryEngineConfig,
+        hindsightUnits: params.hindsightUnits,
+        hindsightObservations: params.hindsightObservations,
+        supermemoryProfiles: params.supermemoryProfiles,
+        supermemoryEdges: params.supermemoryEdges,
+      });
+      hindsightUnitsRestored = engineRes.hindsightUnitsRestored;
+      supermemoryFactsRestored = engineRes.supermemoryFactsRestored;
+    }
+
+    return {
+      documentsRestored,
+      documentChunksRestored,
+      memoriesRestored,
+      glossariesRestored,
+      mcpTurnsRestored,
+      hindsightUnitsRestored,
+      supermemoryFactsRestored,
     };
   }
 

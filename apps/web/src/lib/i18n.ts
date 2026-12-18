@@ -75,6 +75,44 @@ export interface UiCopy {
     signOutBtn: string;
     signedInAs: string;
   };
+  backup: {
+    btnLabel: string;
+    title: string;
+    subtitle: string;
+    exportTab: string;
+    importTab: string;
+    includeSecretsLabel: string;
+    includeSecretsHint: string;
+    passphraseLabel: string;
+    passphrasePlaceholder: string;
+    passphraseHint: string;
+    exportBtn: string;
+    exportingBtn: string;
+    exportSuccess: string;
+    selectFilePrompt: string;
+    invalidFileError: string;
+    previewTitle: string;
+    encryptedSecretsBadge: string;
+    noSecretsBadge: string;
+    scopeSystem: string;
+    scopeUser: string;
+    docsLabel: string;
+    memoriesLabel: string;
+    sessionsLabel: string;
+    glossariesLabel: string;
+    restoreModeLabel: string;
+    modeReplaceLabel: string;
+    modeReplaceHint: string;
+    modeMergeLabel: string;
+    modeMergeHint: string;
+    restoreSettingsCheck: string;
+    restoreMemoryCheck: string;
+    unlockPassphraseLabel: string;
+    unlockPassphrasePlaceholder: string;
+    restoreBtn: string;
+    restoringBtn: string;
+    restoreSuccess: string;
+  };
   diagnostics: {
     title: string;
     subtitle: string;
@@ -393,6 +431,46 @@ export const I18N: Record<UiLanguage, UiCopy> = {
         "Clear ALL saved conversations, personal memories, and session logs from this account?",
       signOutBtn: "Sign Out",
       signedInAs: "Signed in via",
+    },
+    backup: {
+      btnLabel: "Backup / Restore",
+      title: "Backup & Restore (Memory + Settings)",
+      subtitle:
+        "Save all knowledge documents, memories, conversations, and settings into one portable file, or restore them anytime.",
+      exportTab: "Export Backup",
+      importTab: "Import / Restore",
+      includeSecretsLabel: "Include encrypted API keys & SIP passwords",
+      includeSecretsHint:
+        "Encrypts your Gemini, OpenAI, Supermemory API keys and telephony passwords with your passphrase.",
+      passphraseLabel: "Backup Passphrase (6+ chars)",
+      passphrasePlaceholder: "Enter a passphrase to protect keys",
+      passphraseHint: "You will need this passphrase when restoring on another device or fresh setup.",
+      exportBtn: "Download Single Backup File",
+      exportingBtn: "Creating backup...",
+      exportSuccess: "Backup file downloaded",
+      selectFilePrompt: "Choose .voicerag-backup.json file to preview and restore",
+      invalidFileError: "Selected file is not a valid Voice RAG Bot backup (.voicerag-backup.json).",
+      previewTitle: "Backup Preview",
+      encryptedSecretsBadge: "Includes Encrypted API Keys",
+      noSecretsBadge: "Settings & Memory Only (No Keys)",
+      scopeSystem: "Full System Backup",
+      scopeUser: "Personal Account Backup",
+      docsLabel: "Docs",
+      memoriesLabel: "Memories",
+      sessionsLabel: "Sessions",
+      glossariesLabel: "Glossaries",
+      restoreModeLabel: "Restore Mode",
+      modeReplaceLabel: "Replace & Restore",
+      modeReplaceHint: "Clears current data in scope and restores exact backup state.",
+      modeMergeLabel: "Merge with Existing",
+      modeMergeHint: "Keeps existing memories and adds or updates items from backup.",
+      restoreSettingsCheck: "Restore system & UI settings",
+      restoreMemoryCheck: "Restore memory, documents & conversations",
+      unlockPassphraseLabel: "Backup Passphrase (to unlock keys)",
+      unlockPassphrasePlaceholder: "Enter passphrase used during export",
+      restoreBtn: "Restore Selected Backup",
+      restoringBtn: "Restoring backup...",
+      restoreSuccess: "Memory and settings restored successfully.",
     },
     diagnostics: {
       title: "System Health & Setup Diagnostics",
@@ -729,6 +807,46 @@ export const I18N: Record<UiLanguage, UiCopy> = {
       signOutBtn: "ඉවත් වන්න (Sign Out)",
       signedInAs: "පිවිස ඇති ක්‍රමය:",
     },
+    backup: {
+      btnLabel: "උපස්ථ / ප්‍රතිසාධනය",
+      title: "සම්පූර්ණ මතකය සහ සැකසුම් Export / Import",
+      subtitle:
+        "සියලුම දැනුම් ලේඛන, මතකයන්, සංවාද සහ සැකසුම් තනි ගොනුවකට (backup) සුරැකීම හෝ නැවත ප්‍රතිසාධනය (restore) කිරීම.",
+      exportTab: "Export (ගොනුවට ගන්න)",
+      importTab: "Import / Restore (නැවත දමන්න)",
+      includeSecretsLabel: "රහස්‍ය API යතුරු සහ SIP මුරපද ඇතුළත් කරන්න (සංකේතනය කළ)",
+      includeSecretsHint:
+        "Gemini, OpenAI, Supermemory API යතුරු සහ SIP මුරපද ඔබේ මුරපදයකින් ආරක්ෂිතව සංකේතනය කරයි.",
+      passphraseLabel: "ආරක්ෂක මුරපදය (Passphrase - අකුරු 6+)",
+      passphrasePlaceholder: "API යතුරු ආරක්ෂා කිරීමට මුරපදයක් ලියන්න",
+      passphraseHint: "වෙනත් පරිගණකයකට ප්‍රතිසාධනය කරන විට මෙම මුරපදය අවශ්‍ය වේ.",
+      exportBtn: "තනි Backup ගොනුව බාගන්න (.json)",
+      exportingBtn: "ගොනුව සාදමින් පවතී...",
+      exportSuccess: "Backup ගොනුව බාගත විය",
+      selectFilePrompt: "ප්‍රතිසාධනය කිරීමට .voicerag-backup.json ගොනුව තෝරන්න",
+      invalidFileError: "තෝරාගත් ගොනුව වලංගු Voice RAG Bot backup ගොනුවක් නොවේ.",
+      previewTitle: "Backup ගොනු පෙරදසුන",
+      encryptedSecretsBadge: "ආරක්ෂිත API යතුරු ඇතුළත්ය",
+      noSecretsBadge: "සැකසුම් සහ මතකය පමණි (API යතුරු නැත)",
+      scopeSystem: "සම්පූර්ණ පද්ධති Backup",
+      scopeUser: "පුද්ගලික ගිණුම් Backup",
+      docsLabel: "ලේඛන",
+      memoriesLabel: "මතකයන්",
+      sessionsLabel: "සැසි",
+      glossariesLabel: "පදමාලා",
+      restoreModeLabel: "ප්‍රතිසාධන ක්‍රමය (Restore Mode)",
+      modeReplaceLabel: "සම්පූර්ණයෙන් Replace කරන්න",
+      modeReplaceHint: "පවතින දත්ත මකා backup ගොනුවේ ඇති ආකාරයටම සකසයි.",
+      modeMergeLabel: "පවතින දත්ත සමඟ Merge කරන්න",
+      modeMergeHint: "දැනට ඇති මතකයන් තබාගෙන backup දත්ත අලුතින් එක් කරයි.",
+      restoreSettingsCheck: "පද්ධති සහ UI සැකසුම් ප්‍රතිසාධනය කරන්න",
+      restoreMemoryCheck: "මතකය, ලේඛන සහ සංවාද ප්‍රතිසාධනය කරන්න",
+      unlockPassphraseLabel: "Backup මුරපදය (API යතුරු විවෘත කිරීමට)",
+      unlockPassphrasePlaceholder: "Export කිරීමේදී භාවිතා කළ මුරපදය",
+      restoreBtn: "දැන් Restore කරන්න",
+      restoringBtn: "ප්‍රතිසාධනය වෙමින් පවතී...",
+      restoreSuccess: "මතකය සහ සැකසුම් සාර්ථකව ප්‍රතිසාධනය විය.",
+    },
     diagnostics: {
       title: "සජීවී පද්ධති සෞඛ්‍ය සහ සැකසුම් පරීක්ෂාව",
       subtitle:
@@ -1064,6 +1182,46 @@ export const I18N: Record<UiLanguage, UiCopy> = {
         "இந்தக் கணக்கிலிருந்து அனைத்து உரையாடல்கள் மற்றும் நினைவுகளையும் அழிக்க வேண்டுமா?",
       signOutBtn: "வெளியேறு (Sign Out)",
       signedInAs: "உள்நுழைந்த முறை:",
+    },
+    backup: {
+      btnLabel: "காப்பு / மீட்டமை",
+      title: "நினைவகம் & அமைப்புகளை Export / Import செய்",
+      subtitle:
+        "அனைத்து ஆவணங்கள், நினைவுகள், உரையாடல்கள் மற்றும் அமைப்புகளை ஒரே கோப்பில் சேமிக்கவும் அல்லது மீட்டமைக்கவும்.",
+      exportTab: "Export (கோப்பாக சேமி)",
+      importTab: "Import / Restore (மீட்டமை)",
+      includeSecretsLabel: "மறைகுறியாக்கப்பட்ட API விசைகள் & SIP கடவுச்சொற்களைச் சேர்",
+      includeSecretsHint:
+        "உங்கள் Gemini, OpenAI, Supermemory API விசைகள் மற்றும் SIP கடவுச்சொற்களை பாதுகாப்புச் சொல்லால் மறைகுறியாக்கும்.",
+      passphraseLabel: "காப்பு பாதுகாப்புச் சொல் (6+ எழுத்துகள்)",
+      passphrasePlaceholder: "விசைகளைப் பாதுகாக்க கடவுச்சொல்",
+      passphraseHint: "மற்றொரு கணினியில் மீட்டமைக்கும்போது இந்தக் கடவுச்சொல் தேவைப்படும்.",
+      exportBtn: "ஒரே Backup கோப்பைப் பதிவிறக்கு",
+      exportingBtn: "உருவாக்குகிறது...",
+      exportSuccess: "Backup கோப்பு பதிவிறக்கப்பட்டது",
+      selectFilePrompt: "மீட்டமைக்க .voicerag-backup.json கோப்பைத் தேர்ந்தெடுக்கவும்",
+      invalidFileError: "தேர்ந்தெடுத்த கோப்பு சரியான Voice RAG Bot backup கோப்பு அல்ல.",
+      previewTitle: "Backup முன்னோட்டம்",
+      encryptedSecretsBadge: "மறைகுறியாக்கப்பட்ட API விசைகள் உள்ளன",
+      noSecretsBadge: "அமைப்புகள் & நினைவகம் மட்டும் (விசைகள் இல்லை)",
+      scopeSystem: "முழு கணினி Backup",
+      scopeUser: "தனிப்பட்ட கணக்கு Backup",
+      docsLabel: "ஆவணங்கள்",
+      memoriesLabel: "நினைவுகள்",
+      sessionsLabel: "அமர்வுகள்",
+      glossariesLabel: "அகராதிகள்",
+      restoreModeLabel: "மீட்டமைப்பு முறை",
+      modeReplaceLabel: "மாற்றி மீட்டமை (Replace)",
+      modeReplaceHint: "தற்போதைய தரவை நீக்கி backup நிலையில் உள்ளபடி மீட்டமைக்கும்.",
+      modeMergeLabel: "இணைத்து மீட்டமை (Merge)",
+      modeMergeHint: "தற்போதைய நினைவுகளை வைத்து backup தரவைச் சேர்க்கும்.",
+      restoreSettingsCheck: "கணினி மற்றும் UI அமைப்புகளை மீட்டமை",
+      restoreMemoryCheck: "நினைவகம், ஆவணங்கள் & உரையாடல்களை மீட்டமை",
+      unlockPassphraseLabel: "Backup பாதுகாப்புச் சொல் (விசைகளைத் திறக்க)",
+      unlockPassphrasePlaceholder: "Export செய்யும்போது பயன்படுத்திய கடவுச்சொல்",
+      restoreBtn: "இப்போது மீட்டமை",
+      restoringBtn: "மீட்டமைக்கிறது...",
+      restoreSuccess: "நினைவகம் மற்றும் அமைப்புகள் வெற்றிகரமாக மீட்டமைக்கப்பட்டன.",
     },
     diagnostics: {
       title: "நேரடி கணினி ஆரோக்கியம் & அமைப்பு சோதனை",

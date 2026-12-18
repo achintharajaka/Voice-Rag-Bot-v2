@@ -5,6 +5,14 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type {
   AppendSessionTurnInput,
+  BackupDocumentChunkRecord,
+  BackupHindsightObservationRecord,
+  BackupHindsightUnitRecord,
+  BackupMemoryEngineSettingsSnapshot,
+  BackupMemoryItem,
+  BackupRestoreMode,
+  BackupSupermemoryEdgeRecord,
+  BackupSupermemoryProfileRecord,
   DialectHint,
   DomainMode,
   GlossaryRecord,
@@ -18,6 +26,7 @@ import type {
   MemoryRecord,
   RetrieveContextInput,
   RetrieveContextResult,
+  SessionTurnRecord,
   SessionTurnSummary,
 } from "@voice-rag/shared";
 
@@ -377,6 +386,100 @@ export class OpenVikingMcpClient {
         latencyMs: 0,
         detail: "MCP server offline",
       }
+    );
+  }
+
+  async exportBackupData(params?: {
+    scope?: "system" | "user";
+    allowedMemoryIds?: string[];
+    allowedSessionIds?: string[];
+  }): Promise<{
+    documents: BackupDocumentChunkRecord[];
+    memories: BackupMemoryItem[];
+    customGlossaries: GlossaryRecord[];
+    mcpSessionTurns: SessionTurnRecord[];
+    memoryEngineConfig: BackupMemoryEngineSettingsSnapshot | null;
+    hindsightUnits: BackupHindsightUnitRecord[];
+    hindsightObservations: BackupHindsightObservationRecord[];
+    supermemoryProfiles: BackupSupermemoryProfileRecord[];
+    supermemoryEdges: BackupSupermemoryEdgeRecord[];
+  }> {
+    return this.callJsonTool(
+      "export_backup_bundle",
+      {
+        scope: params?.scope ?? "system",
+        allowed_memory_ids: params?.allowedMemoryIds,
+        allowed_session_ids: params?.allowedSessionIds,
+      },
+      {
+        documents: [],
+        memories: [],
+        customGlossaries: [],
+        mcpSessionTurns: [],
+        memoryEngineConfig: null,
+        hindsightUnits: [],
+        hindsightObservations: [],
+        supermemoryProfiles: [],
+        supermemoryEdges: [],
+      },
+      600_000
+    );
+  }
+
+  async importBackupData(params: {
+    mode: BackupRestoreMode;
+    scope: "system" | "user";
+    restoreSettings: boolean;
+    restoreMemory: boolean;
+    existingOwnedMemoryIds?: string[];
+    existingOwnedSessionIds?: string[];
+    documents?: BackupDocumentChunkRecord[];
+    memories?: BackupMemoryItem[];
+    customGlossaries?: GlossaryRecord[];
+    mcpSessionTurns?: SessionTurnRecord[];
+    memoryEngineConfig?: BackupMemoryEngineSettingsSnapshot | null;
+    hindsightUnits?: BackupHindsightUnitRecord[];
+    hindsightObservations?: BackupHindsightObservationRecord[];
+    supermemoryProfiles?: BackupSupermemoryProfileRecord[];
+    supermemoryEdges?: BackupSupermemoryEdgeRecord[];
+  }): Promise<{
+    documentsRestored: number;
+    documentChunksRestored: number;
+    memoriesRestored: number;
+    glossariesRestored: number;
+    mcpTurnsRestored: number;
+    hindsightUnitsRestored: number;
+    supermemoryFactsRestored: number;
+  }> {
+    return this.callJsonTool(
+      "import_backup_bundle",
+      {
+        mode: params.mode,
+        scope: params.scope,
+        restore_settings: params.restoreSettings,
+        restore_memory: params.restoreMemory,
+        existing_owned_memory_ids: params.existingOwnedMemoryIds,
+        existing_owned_session_ids: params.existingOwnedSessionIds,
+        documents: params.documents,
+        memories: params.memories,
+        custom_glossaries: params.customGlossaries,
+        mcp_session_turns: params.mcpSessionTurns,
+        memory_engine_config: params.memoryEngineConfig,
+        hindsight_units: params.hindsightUnits,
+        hindsight_observations: params.hindsightObservations,
+        supermemory_profiles: params.supermemoryProfiles,
+        supermemory_edges: params.supermemoryEdges,
+      },
+      {
+        documentsRestored: 0,
+        documentChunksRestored: 0,
+        memoriesRestored: 0,
+        glossariesRestored: 0,
+        mcpTurnsRestored: 0,
+        hindsightUnitsRestored: 0,
+        supermemoryFactsRestored: 0,
+      },
+      600_000
     );
   }
 

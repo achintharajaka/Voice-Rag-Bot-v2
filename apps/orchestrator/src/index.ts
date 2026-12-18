@@ -5,8 +5,11 @@ import websocket from "@fastify/websocket";
 import {
   AiProviderIdSchema,
   AiRuntimeConfigSchema,
+  BackupExportRequestSchema,
+  BackupImportRequestSchema,
   DialectHintSchema,
   DomainModeSchema,
+  EncryptedSecretsEnvelopeSchema,
   LangCodeSchema,
   MEMORY_ENGINE_CATALOG,
   MemoryEngineIdSchema,
@@ -14,9 +17,26 @@ import {
   PROVIDER_CATALOG,
   VOICE_TRANSPORT_CATALOG,
   VoiceTransportConfigSchema,
+  type AiProviderId,
   type AuthUser,
+  type BackupDocumentChunkRecord,
+  type BackupHindsightObservationRecord,
+  type BackupHindsightUnitRecord,
+  type BackupImportResult,
+  type BackupMemoryEngineSettingsSnapshot,
+  type BackupMemoryItem,
+  type BackupSecretsPayload,
+  type BackupSupermemoryEdgeRecord,
+  type BackupSupermemoryProfileRecord,
+  type ConversationSessionSummary,
+  type GlossaryRecord,
   type MemoryEngineId,
+  type SavedConversationTurn,
+  type SessionTurnRecord,
   type TelephonyCodec,
+  type UserPreferences,
+  type VoiceRagBackupBundle,
+  type VoiceTransportRuntimeConfig,
 } from "@voice-rag/shared";
 import { z, ZodError } from "zod";
 import { loadOrchestratorConfig } from "./config.js";
@@ -25,6 +45,10 @@ import { OpenVikingMcpClient } from "./mcp/mcp-client.js";
 import { NllbTranslator } from "./nmt/nllb-translator.js";
 import { LlmRefinementEngine } from "./llm/refinement-stream.js";
 import { DualTtsEngine } from "./tts/tts-engine.js";
+import {
+  decryptBackupSecrets,
+  encryptBackupSecrets,
+} from "./storage/backup-crypto.js";
 import {
   AuthHttpError,
   LocalPersistenceStore,
@@ -632,6 +656,281 @@ async function main(): Promise<void> {
       removedCustomGlossaries: 0,
     };
   });
+
+  // =========================================================================
+  // Unified Backup Export & Restore (Whole Memory + Settings in One File)
+  // =========================================================================
+  app.post("/api/backup/export", async (request) => {
+    const user = requireAuth(request);
+    const { includeSecrets, passphrase } = BackupExportRequestSchema.parse(
+      request.body ?? {}
+    );
+    if (includeSecrets && user.role !== "superadmin") {
+      throw new AuthHttpError(
+        403,
+        "FORBIDDEN",
+        "Only superadmin can export encrypted system API keys and telephony passwords."
+      );
+    }
+
+    const scope: "system" | "user" = user.role === "superadmin" ? "system" : "user";
+    const localData = localStore.exportBackupData({
+      user,
+      transportDefaults: config.voiceTransport!,
+    });
+
+    const encryptedSecrets = includeSecrets
+      ? encryptBackupSecrets(localData.secretsPayload ?? {}, passphrase ?? "")
+      : null;
+
+    const mcpData = await mcp.exportBackupData({
+      scope,
+      allowedMemoryIds: scope === "user" ? localData.ownedMemoryIds : undefined,
+      allowedSessionIds: scope === "user" ? localData.ownedSessionIds : undefined,
+    });
+
+    const memoriesWithOrder: BackupMemoryItem[] = mcpData.memories.map((m) => ({
+      ...m,
+      sort_order: localData.memorySortOrders[m.memory_id],
+    }));
+
+    const distinctDocCount = new Set(mcpData.documents.map((d) => d.source_id)).size;
+
+    const bundle: VoiceRagBackupBundle = {
+      format: "voicerag-backup",
+      version: 1,
+      exportedAt: Date.now(),
+      scope,
+      exportedBy: {
+        email: user.email,
+        role: user.role,
+      },
+      summary: {
+        preferencesIncluded: true,
+        hasEncryptedSecrets: Boolean(encryptedSecrets),
+        documentCount: distinctDocCount,
+        documentChunkCount: mcpData.documents.length,
+        memoryCount: memoriesWithOrder.length,
+        customGlossaryCount: mcpData.customGlossaries.length,
+        conversationSessionCount: localData.sessions.length,
+        conversationTurnCount: localData.turns.length,
+        hindsightUnitCount: mcpData.hindsightUnits.length,
+        supermemoryFactCount: mcpData.supermemoryProfiles.length,
+      },
+      settings: {
+        preferences: localData.preferences,
+        activeAiConfig: localData.activeAiConfig,
+        providerConfigs: localData.providerConfigs,
+        memoryEngineConfig: mcpData.memoryEngineConfig ?? localData.memoryEngineConfig,
+        memoryEngineNamespaces: localData.memoryEngineNamespaces,
+        voiceTransportConfig: localData.voiceTransportConfig ?? null,
+        encryptedSecrets,
+      },
+      memory: {
+        documents: mcpData.documents,
+        memories: memoriesWithOrder,
+        customGlossaries: mcpData.customGlossaries,
+        conversations: {
+          sessions: localData.sessions,
+          turns: localData.turns,
+        },
+        mcpSessionTurns: mcpData.mcpSessionTurns,
+        hindsightUnits: mcpData.hindsightUnits,
+        hindsightObservations: mcpData.hindsightObservations,
+        supermemoryProfiles: mcpData.supermemoryProfiles,
+        supermemoryEdges: mcpData.supermemoryEdges,
+      },
+    };
+
+    return { bundle };
+  });
+
+  app.post(
+    "/api/backup/import",
+    { bodyLimit: 128 * 1024 * 1024 },
+    async (request) => {
+      const user = requireAuth(request);
+      const { mode, passphrase, restoreSettings, restoreMemory, bundle } =
+        BackupImportRequestSchema.parse(request.body ?? {});
+
+      const effectiveScope: "system" | "user" =
+        user.role === "superadmin" && bundle.scope === "system" ? "system" : "user";
+
+      const settingsRaw = (bundle.settings ?? {}) as VoiceRagBackupBundle["settings"];
+      const memoryRaw = (bundle.memory ?? {}) as Partial<VoiceRagBackupBundle["memory"]>;
+
+      // Validate and decrypt passphrase-protected secrets BEFORE mutating any database
+      let decryptedSecrets: BackupSecretsPayload | null = null;
+      if (restoreSettings && effectiveScope === "system" && settingsRaw.encryptedSecrets) {
+        const envelope = EncryptedSecretsEnvelopeSchema.parse(settingsRaw.encryptedSecrets);
+        decryptedSecrets = decryptBackupSecrets(envelope, passphrase ?? "");
+      }
+
+      const documents = Array.isArray(memoryRaw.documents)
+        ? (memoryRaw.documents as BackupDocumentChunkRecord[])
+        : [];
+      const memories = Array.isArray(memoryRaw.memories)
+        ? (memoryRaw.memories as BackupMemoryItem[])
+        : [];
+      const customGlossaries = Array.isArray(memoryRaw.customGlossaries)
+        ? (memoryRaw.customGlossaries as GlossaryRecord[])
+        : [];
+      const mcpSessionTurns = Array.isArray(memoryRaw.mcpSessionTurns)
+        ? (memoryRaw.mcpSessionTurns as SessionTurnRecord[])
+        : [];
+      const conversations = (memoryRaw.conversations ?? {}) as {
+        sessions?: ConversationSessionSummary[];
+        turns?: SavedConversationTurn[];
+      };
+      const sessions = Array.isArray(conversations.sessions) ? conversations.sessions : [];
+      const turns = Array.isArray(conversations.turns) ? conversations.turns : [];
+      const hindsightUnits = Array.isArray(memoryRaw.hindsightUnits)
+        ? (memoryRaw.hindsightUnits as BackupHindsightUnitRecord[])
+        : [];
+      const hindsightObservations = Array.isArray(memoryRaw.hindsightObservations)
+        ? (memoryRaw.hindsightObservations as BackupHindsightObservationRecord[])
+        : [];
+      const supermemoryProfiles = Array.isArray(memoryRaw.supermemoryProfiles)
+        ? (memoryRaw.supermemoryProfiles as BackupSupermemoryProfileRecord[])
+        : [];
+      const supermemoryEdges = Array.isArray(memoryRaw.supermemoryEdges)
+        ? (memoryRaw.supermemoryEdges as BackupSupermemoryEdgeRecord[])
+        : [];
+
+      // Validate safe identifiers before purging or writing anything
+      if (restoreMemory) {
+        for (const d of documents) {
+          assertSafeRouteId(String(d.source_id ?? ""), "document.source_id");
+          assertSafeRouteId(String(d.chunk_id ?? ""), "document.chunk_id");
+        }
+        for (const m of memories) {
+          assertSafeRouteId(String(m.memory_id ?? ""), "memory.memory_id");
+        }
+        for (const g of customGlossaries) {
+          assertSafeRouteId(String(g.id ?? ""), "glossary.id");
+        }
+        for (const t of mcpSessionTurns) {
+          assertSafeRouteId(String(t.turn_id ?? ""), "mcpTurn.turn_id");
+          assertSafeRouteId(String(t.session_id ?? ""), "mcpTurn.session_id");
+        }
+      }
+
+      const localRes = localStore.importBackupData({
+        user,
+        mode,
+        scope: effectiveScope,
+        restoreSettings,
+        restoreMemory,
+        preferences: (settingsRaw.preferences ?? {}) as UserPreferences,
+        activeAiConfig: settingsRaw.activeAiConfig ?? null,
+        providerConfigs: settingsRaw.providerConfigs,
+        memoryEngineConfig:
+          (settingsRaw.memoryEngineConfig as BackupMemoryEngineSettingsSnapshot | null | undefined) ??
+          null,
+        memoryEngineNamespaces: settingsRaw.memoryEngineNamespaces,
+        voiceTransportConfig:
+          (settingsRaw.voiceTransportConfig as Partial<VoiceTransportRuntimeConfig> | null | undefined) ??
+          null,
+        decryptedSecrets,
+        sessions,
+        turns,
+        restoredMemories: memories.map((m) => ({
+          memory_id: m.memory_id,
+          sort_order: m.sort_order,
+        })),
+        transportDefaults: config.voiceTransport!,
+      });
+
+      const mcpRes = await mcp.importBackupData({
+        mode,
+        scope: effectiveScope,
+        restoreSettings,
+        restoreMemory,
+        existingOwnedMemoryIds: localRes.existingOwnedMemoryIds,
+        existingOwnedSessionIds: localRes.existingOwnedSessionIds,
+        documents,
+        memories,
+        customGlossaries,
+        mcpSessionTurns,
+        memoryEngineConfig: settingsRaw.memoryEngineConfig ?? null,
+        hindsightUnits,
+        hindsightObservations,
+        supermemoryProfiles,
+        supermemoryEdges,
+      });
+
+      // Synchronize live in-memory orchestrator subsystems after restore
+      if (restoreSettings && effectiveScope === "system") {
+        const refreshedKeys = localStore.getDecryptedProviderKeys();
+        const hints = localStore.getPublicProviderHints();
+        for (const [prov, key] of Object.entries(refreshedKeys)) {
+          if (key) {
+            llm.setSavedProviderKey(
+              prov as AiProviderId,
+              key,
+              hints[prov as AiProviderId]?.baseUrl
+            );
+          }
+        }
+        const activeAi = localStore.getActiveAiConfig();
+        if (activeAi) {
+          llm.updateDefaultConfig({
+            provider: activeAi.provider,
+            model: activeAi.model,
+            apiKey: refreshedKeys[activeAi.provider] ?? config.providerApiKeys[activeAi.provider],
+            baseUrl: activeAi.baseUrl,
+            temperature: activeAi.temperature ?? 0.1,
+          });
+        }
+        void llm.refreshHealth();
+
+        const memCfg = localStore.getMemoryEngineConfig() ?? settingsRaw.memoryEngineConfig;
+        if (memCfg) {
+          const effMemKeys = getEffectiveMemoryKeys();
+          const memHints = localStore.getPublicMemoryEngineHints(envMemoryKeys);
+          const externalUrl =
+            "externalUrls" in memCfg && memCfg.externalUrls
+              ? memCfg.externalUrls[memCfg.engine]
+              : "externalUrl" in memCfg
+                ? memCfg.externalUrl
+                : undefined;
+          await mcp.setMemoryEngine({
+            engine: memCfg.engine,
+            mode: memCfg.mode,
+            externalUrl,
+            namespace: memHints[memCfg.engine]?.namespace ?? memCfg.namespace,
+            apiKey: effMemKeys[memCfg.engine],
+          });
+        }
+
+        if (localRes.voiceTransportRuntime) {
+          await transportManager.applyConfig(localRes.voiceTransportRuntime);
+        }
+      }
+
+      const result: BackupImportResult = {
+        ok: true,
+        mode,
+        scope: effectiveScope,
+        secretsRestored: Boolean(decryptedSecrets),
+        restored: {
+          preferencesUpdated: localRes.preferencesUpdated,
+          aiSettingsRestored: localRes.aiSettingsRestored,
+          memoryEngineRestored: localRes.memoryEngineRestored,
+          voiceTransportRestored: localRes.voiceTransportRestored,
+          documentsRestored: mcpRes.documentsRestored,
+          documentChunksRestored: mcpRes.documentChunksRestored,
+          memoriesRestored: mcpRes.memoriesRestored,
+          glossariesRestored: mcpRes.glossariesRestored,
+          sessionsRestored: localRes.sessionsRestored,
+          turnsRestored: localRes.turnsRestored,
+          hindsightUnitsRestored: mcpRes.hindsightUnitsRestored,
+          supermemoryFactsRestored: mcpRes.supermemoryFactsRestored,
+        },
+      };
+      return result;
+    }
+  );
 
   // =========================================================================
   // Free MIT Memory Engine Switcher (OpenViking | Hindsight | Supermemory)

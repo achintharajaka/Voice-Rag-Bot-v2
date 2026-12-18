@@ -427,3 +427,40 @@ export function sanitizeVoiceOnlyText(raw: string, maxSentences = 3): string {
 
   return cleaned;
 }
+
+export const BackupRestoreModeSchema = z.enum(["replace", "merge"]);
+
+export const BackupExportRequestSchema = z.object({
+  includeSecrets: z.boolean().optional().default(false),
+  passphrase: z.string().max(200).optional(),
+});
+
+export const EncryptedSecretsEnvelopeSchema = z.object({
+  algorithm: z.literal("aes-256-gcm-scrypt"),
+  salt: z.string().min(1),
+  iv: z.string().min(1),
+  authTag: z.string().min(1),
+  ciphertext: z.string().min(1),
+});
+
+export const BackupImportRequestSchema = z.object({
+  mode: BackupRestoreModeSchema.optional().default("replace"),
+  passphrase: z.string().max(200).optional(),
+  restoreSettings: z.boolean().optional().default(true),
+  restoreMemory: z.boolean().optional().default(true),
+  bundle: z.object({
+    format: z.literal("voicerag-backup"),
+    version: z.literal(1),
+    exportedAt: z.number(),
+    scope: z.enum(["system", "user"]),
+    exportedBy: z
+      .object({
+        email: z.string(),
+        role: z.enum(["superadmin", "user"]),
+      })
+      .optional(),
+    summary: z.record(z.string(), z.unknown()).optional(),
+    settings: z.record(z.string(), z.unknown()),
+    memory: z.record(z.string(), z.unknown()),
+  }),
+});

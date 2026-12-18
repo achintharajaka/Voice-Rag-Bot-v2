@@ -15,6 +15,8 @@ import {
   type AiRuntimeConfig,
   type AuthSessionResponse,
   type AuthUser,
+  type BackupImportResult,
+  type BackupRestoreMode,
   type ChannelMode,
   type ConversationSessionSummary,
   type DialectHint,
@@ -35,12 +37,17 @@ import {
   type UiLanguage,
   type UserPreferences,
   type VoiceGender,
+  type VoiceRagBackupBundle,
   type VoiceTransportHealth,
   type VoiceTransportPublicConfig,
 } from "@voice-rag/shared";
 import { AboutInfoView } from "./components/AboutInfoView.js";
 import { AccountModal } from "./components/AccountModal.js";
 import { AuthScreen } from "./components/AuthScreen.js";
+import type {
+  BackupExportActionResult,
+  BackupImportActionResult,
+} from "./components/BackupRestorePanel.js";
 import { BrandIcon } from "./components/BrandIcon.js";
 import { MemoryView } from "./components/MemoryView.js";
 import {
@@ -734,6 +741,87 @@ export function App() {
     }
   }, [authFetch]);
 
+  const applyServerPreferences = useCallback(
+    (p: UserPreferences) => {
+      if (p.theme === "light" || p.theme === "dark") setTheme(p.theme);
+      if (p.uiLanguage === "en" || p.uiLanguage === "si" || p.uiLanguage === "ta") {
+        setUiLanguage(p.uiLanguage);
+      }
+      if (p.interactionMode) setInteractionMode(p.interactionMode);
+      if (p.replyLangMode) setReplyLangMode(p.replyLangMode);
+      if (p.speakerRole) setSpeakerRole(p.speakerRole);
+      if (p.targetLang) setTargetLang(p.targetLang);
+      if (p.channelMode) setChannelMode(p.channelMode);
+      if (p.domain) setDomain(p.domain);
+      if (p.dialect) setDialect(p.dialect);
+      if (p.voiceGender) setVoiceGender(p.voiceGender);
+      if (typeof p.ttsEnabled === "boolean") setTtsEnabled(p.ttsEnabled);
+      if (typeof p.halfDuplexGuard === "boolean") {
+        setHalfDuplexGuard(p.halfDuplexGuard);
+      }
+      if (typeof p.autoLearnEnabled === "boolean") {
+        setAutoLearnEnabled(p.autoLearnEnabled);
+      }
+      if (p.memoryEngine) setMemoryEngine(p.memoryEngine);
+      if (Array.isArray(p.homeSectionOrder) && p.homeSectionOrder.length > 0) {
+        updateHomeSectionOrder(
+          normalizeSectionOrder(p.homeSectionOrder, DEFAULT_HOME_SECTION_ORDER)
+        );
+      }
+      if (typeof p.homeStackLayout === "boolean") {
+        updateHomeStackLayout(p.homeStackLayout);
+      }
+      if (typeof p.diagnosticsMinimized === "boolean") {
+        updateDiagnosticsMinimized(p.diagnosticsMinimized);
+      }
+      if (Array.isArray(p.modelsSectionOrder) && p.modelsSectionOrder.length > 0) {
+        updateModelsSectionOrder(
+          normalizeSectionOrder(p.modelsSectionOrder, DEFAULT_MODELS_SECTION_ORDER)
+        );
+      }
+    },
+    [
+      updateDiagnosticsMinimized,
+      updateHomeSectionOrder,
+      updateHomeStackLayout,
+      updateModelsSectionOrder,
+    ]
+  );
+
+  const reloadFullWorkspace = useCallback(async () => {
+    try {
+      const prefsRes = await authFetch("/api/preferences");
+      if (prefsRes.ok) {
+        const { preferences: p } = (await prefsRes.json()) as {
+          preferences?: UserPreferences;
+        };
+        if (p) {
+          applyServerPreferences(p);
+        }
+      }
+    } catch {
+      // ignore offline
+    }
+
+    await Promise.all([
+      loadConversations(true),
+      loadKnowledgeAndMemories(),
+      loadGlossaries(),
+      loadProviderHints(),
+      loadMemoryEngineStatus(),
+      loadVoiceTransport(),
+    ]);
+  }, [
+    applyServerPreferences,
+    authFetch,
+    loadConversations,
+    loadGlossaries,
+    loadKnowledgeAndMemories,
+    loadMemoryEngineStatus,
+    loadProviderHints,
+    loadVoiceTransport,
+  ]);
+
   useEffect(() => {
     if (!authToken || !authUser) return;
     let active = true;
@@ -746,42 +834,7 @@ export function App() {
             preferences?: UserPreferences;
           };
           if (p) {
-            if (p.theme === "light" || p.theme === "dark") setTheme(p.theme);
-            if (p.uiLanguage === "en" || p.uiLanguage === "si" || p.uiLanguage === "ta") {
-              setUiLanguage(p.uiLanguage);
-            }
-            if (p.interactionMode) setInteractionMode(p.interactionMode);
-            if (p.replyLangMode) setReplyLangMode(p.replyLangMode);
-            if (p.speakerRole) setSpeakerRole(p.speakerRole);
-            if (p.targetLang) setTargetLang(p.targetLang);
-            if (p.channelMode) setChannelMode(p.channelMode);
-            if (p.domain) setDomain(p.domain);
-            if (p.dialect) setDialect(p.dialect);
-            if (p.voiceGender) setVoiceGender(p.voiceGender);
-            if (typeof p.ttsEnabled === "boolean") setTtsEnabled(p.ttsEnabled);
-            if (typeof p.halfDuplexGuard === "boolean") {
-              setHalfDuplexGuard(p.halfDuplexGuard);
-            }
-            if (typeof p.autoLearnEnabled === "boolean") {
-              setAutoLearnEnabled(p.autoLearnEnabled);
-            }
-            if (p.memoryEngine) setMemoryEngine(p.memoryEngine);
-            if (Array.isArray(p.homeSectionOrder) && p.homeSectionOrder.length > 0) {
-              updateHomeSectionOrder(
-                normalizeSectionOrder(p.homeSectionOrder, DEFAULT_HOME_SECTION_ORDER)
-              );
-            }
-            if (typeof p.homeStackLayout === "boolean") {
-              updateHomeStackLayout(p.homeStackLayout);
-            }
-            if (typeof p.diagnosticsMinimized === "boolean") {
-              updateDiagnosticsMinimized(p.diagnosticsMinimized);
-            }
-            if (Array.isArray(p.modelsSectionOrder) && p.modelsSectionOrder.length > 0) {
-              updateModelsSectionOrder(
-                normalizeSectionOrder(p.modelsSectionOrder, DEFAULT_MODELS_SECTION_ORDER)
-              );
-            }
+            applyServerPreferences(p);
           }
         }
       } catch {
@@ -808,6 +861,7 @@ export function App() {
     authToken,
     authUser,
     authFetch,
+    applyServerPreferences,
     loadConversations,
     loadKnowledgeAndMemories,
     loadGlossaries,
@@ -1502,17 +1556,16 @@ export function App() {
     }
   };
 
-  const uploadKnowledgeWithProgress = useCallback(
+  const postJsonWithProgress = useCallback(
     (
+      url: string,
       payloadJson: string,
-      fileName: string,
-      fileSize: number,
-      fileIndex: number,
-      totalFiles: number
+      label: string,
+      onProgress?: (ratio: number, uploadedComplete: boolean) => void
     ): Promise<{ status: number; responseText: string }> =>
       new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
-        xhr.open("POST", "/api/knowledge/ingest", true);
+        xhr.open("POST", url, true);
         xhr.timeout = 600_000;
         xhr.setRequestHeader("Content-Type", "application/json");
         if (authToken) {
@@ -1524,31 +1577,11 @@ export function App() {
             event.lengthComputable && event.total > 0
               ? Math.min(1, event.loaded / event.total)
               : 0;
-          const loadedBytes = Math.round(fileSize * ratio);
-          const percent = Math.round(ratio * 100);
-          setUploadProgress({
-            active: true,
-            fileName,
-            fileIndex,
-            totalFiles,
-            loadedBytes,
-            totalBytes: fileSize,
-            percent,
-            phase: ratio >= 1 ? "indexing" : "uploading",
-          });
+          onProgress?.(ratio, ratio >= 1);
         };
 
         xhr.upload.onload = () => {
-          setUploadProgress({
-            active: true,
-            fileName,
-            fileIndex,
-            totalFiles,
-            loadedBytes: fileSize,
-            totalBytes: fileSize,
-            percent: 100,
-            phase: "indexing",
-          });
+          onProgress?.(1, true);
         };
 
         xhr.onload = () => {
@@ -1559,11 +1592,11 @@ export function App() {
         };
 
         xhr.onerror = () => {
-          reject(new Error(`Network error uploading ${fileName}.`));
+          reject(new Error(`Network error sending ${label}.`));
         };
 
         xhr.ontimeout = () => {
-          reject(new Error(`Upload/indexing timed out for ${fileName}.`));
+          reject(new Error(`Request timed out for ${label}.`));
         };
 
         xhr.send(payloadJson);
@@ -1601,12 +1634,22 @@ export function App() {
           sourceName: file.name,
           bufferBase64,
         });
-        const res = await uploadKnowledgeWithProgress(
+        const res = await postJsonWithProgress(
+          "/api/knowledge/ingest",
           payloadJson,
           file.name,
-          file.size,
-          i + 1,
-          fileList.length
+          (ratio, doneUpload) => {
+            setUploadProgress({
+              active: true,
+              fileName: file.name,
+              fileIndex: i + 1,
+              totalFiles: fileList.length,
+              loadedBytes: doneUpload ? file.size : Math.round(file.size * ratio),
+              totalBytes: file.size,
+              percent: doneUpload ? 100 : Math.round(ratio * 100),
+              phase: doneUpload ? "indexing" : "uploading",
+            });
+          }
         );
         if (res.status < 200 || res.status >= 300) {
           let errMsg = `Failed ingesting ${file.name} (${res.status})`;
@@ -1752,6 +1795,108 @@ export function App() {
       return true;
     }
     return false;
+  };
+
+  const handleExportBackup = async (opts: {
+    includeSecrets: boolean;
+    passphrase?: string;
+  }): Promise<BackupExportActionResult> => {
+    setBannerError(null);
+    try {
+      const res = await authFetch("/api/backup/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(opts),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        bundle?: VoiceRagBackupBundle;
+        message?: string;
+      };
+      if (!res.ok || !data.bundle) {
+        return {
+          ok: false,
+          message: data.message ?? "Failed to create backup file.",
+        };
+      }
+      const serialized = JSON.stringify(data.bundle, null, 2);
+      const blob = new Blob([serialized], { type: "application/json" });
+      const stamp = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 16);
+      const fileName = `voicerag-backup-${stamp}.voicerag-backup.json`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`${copy.backup.exportSuccess} (${formatByteSize(blob.size)})`, true);
+      return {
+        ok: true,
+        message: `${copy.backup.exportSuccess}: ${fileName}`,
+        fileName,
+        byteSize: blob.size,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  };
+
+  const handleImportBackup = async (
+    opts: {
+      bundle: VoiceRagBackupBundle;
+      mode: BackupRestoreMode;
+      passphrase?: string;
+      restoreSettings: boolean;
+      restoreMemory: boolean;
+    },
+    onProgress?: (percent: number, phase: "uploading" | "restoring") => void
+  ): Promise<BackupImportActionResult> => {
+    setBannerError(null);
+    try {
+      const payloadJson = JSON.stringify(opts);
+      const res = await postJsonWithProgress(
+        "/api/backup/import",
+        payloadJson,
+        "backup bundle",
+        (ratio, doneUpload) => {
+          onProgress?.(
+            doneUpload ? 100 : Math.round(ratio * 100),
+            doneUpload ? "restoring" : "uploading"
+          );
+        }
+      );
+      const parsed = JSON.parse(res.responseText || "{}") as Partial<BackupImportResult> & {
+        message?: string;
+      };
+      if (res.status < 200 || res.status >= 300 || !parsed.ok) {
+        const msg = parsed.message || `Backup restore failed (${res.status})`;
+        setBannerError(msg);
+        return { ok: false, message: msg };
+      }
+      if (
+        opts.mode === "replace" &&
+        opts.restoreMemory &&
+        (parsed.restored?.sessionsRestored ?? 0) === 0
+      ) {
+        setTurns([]);
+        setLastMetrics(null);
+        setSessionId(createUuid());
+      }
+      await reloadFullWorkspace();
+      void refreshHealth();
+      showToast(copy.backup.restoreSuccess, true);
+      return {
+        ok: true,
+        message: copy.backup.restoreSuccess,
+        result: parsed as BackupImportResult,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setBannerError(msg);
+      return { ok: false, message: msg };
+    }
   };
 
   const handleClearAllData = async () => {
@@ -2207,11 +2352,14 @@ export function App() {
             memories={memories}
             glossaries={glossaries}
             turnCount={turns.length}
+            sessionCount={savedSessions.length}
             ingesting={ingesting}
             uploadProgress={uploadProgress}
             onRefresh={async () => {
               await Promise.all([loadKnowledgeAndMemories(), loadMemoryEngineStatus()]);
             }}
+            onExportBackup={handleExportBackup}
+            onImportBackup={handleImportBackup}
             onFilesSelected={handleFilesSelected}
             onIngestPastedText={handleIngestPastedText}
             onDeleteKnowledge={handleDeleteKnowledge}
@@ -2281,6 +2429,8 @@ export function App() {
           sessionCount={savedSessions.length}
           docCount={knowledgeDocs.length}
           memoryCount={memories.length}
+          onExportBackup={handleExportBackup}
+          onImportBackup={handleImportBackup}
           onClose={() => setShowAccountModal(false)}
           onUpdateEmail={handleUpdateEmail}
           onChangePassword={handleChangePassword}
