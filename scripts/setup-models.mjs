@@ -18,7 +18,7 @@ import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { Readable } from "node:stream";
 import { pipeline as streamPipeline } from "node:stream/promises";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const MODELS_DIR = path.join(ROOT, "models");
@@ -355,29 +355,84 @@ async function setupAsr() {
   console.log("[ok]   Sinhala, Tamil & English Whisper GGML models ready");
 }
 
-async function setupHfModels() {
-  console.log("\n=== Pre-warming HuggingFace ONNX Models (BGE-M3 + NLLB-200) ===");
-  const req = createRequire(path.join(ROOT, "apps", "orchestrator", "package.json"));
+
+async function setupHfModel(task, modelId) {
+  const req = createRequire(
+    path.join(ROOT, "apps", "orchestrator", "package.json")
+  );
+
   const transformersEntry = req.resolve("@huggingface/transformers");
-  const { env, pipeline } = await import(pathToFileURL(transformersEntry).href);
+
+  const { env, pipeline } = await import(
+    pathToFileURL(transformersEntry).href
+  );
+
   env.cacheDir = path.join(MODELS_DIR, "hf-cache");
   env.localModelPath = path.join(MODELS_DIR, "hf-cache");
   env.allowRemoteModels = true;
 
-  console.log("[warm] Downloading Xenova/bge-m3 (q8)...");
-  await pipeline("feature-extraction", "Xenova/bge-m3", { dtype: "q8" });
-  console.log("[warm] Downloading Xenova/nllb-200-distilled-600M (q8)...");
-  await pipeline("translation", "Xenova/nllb-200-distilled-600M", { dtype: "q8" });
-  console.log("[ok]   HF ONNX models cached locally (safe for HF_LOCAL_ONLY=true)");
+  console.log(`[warm] Loading ${modelId} (q8, low-memory CPU)...`);
+
+  const model = await pipeline(task, modelId, {
+    dtype: "q8",
+    device: "cpu",
+    session_options: {
+      executionProviders: ["cpu"],
+      graphOptimizationLevel: "disabled",
+      enableCpuMemArena: false,
+      enableMemPattern: false,
+      intraOpNumThreads: 1,
+      interOpNumThreads: 1,
+      executionMode: "sequential"
+    }
+  });
+
+  await model.dispose();
+
+  console.log(`[ok] ${modelId} loaded and released`);
 }
 
+async function setupHfModels() {
+  console.log("\n=== Pre-warming HuggingFace ONNX Models ===");
+
+  const scriptPath = fileURLToPath(import.meta.url);
+
+  for (const workerFlag of [
+    "--hf-worker-bge",
+    "--hf-worker-nllb"
+  ]) {
+    execFileSync(process.execPath, [scriptPath, workerFlag], {
+      cwd: ROOT,
+      stdio: "inherit"
+    });
+  }
+
+  console.log("[ok] HF ONNX models cached locally (safe for HF_LOCAL_ONLY=true)");
+}
+
+
 async function main() {
+  if (args.has("--hf-worker-bge")) {
+    await setupHfModel("feature-extraction", "Xenova/bge-m3");
+    return;
+  }
+
+  if (args.has("--hf-worker-nllb")) {
+    await setupHfModel(
+      "translation",
+      "Xenova/nllb-200-distilled-600M"
+    );
+    return;
+  }
+
   if (runCore) await setupCore();
   if (runVoices) await setupAllMaleFemaleVoices();
   if (runAsr) await setupAsr();
   if (runHf) await setupHfModels();
+
   console.log("\nModel setup completed.");
 }
+
 
 main().catch((err) => {
   console.error("[setup-models] Error:", err);

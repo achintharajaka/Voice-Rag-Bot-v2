@@ -51,6 +51,22 @@ function GoogleGlyph() {
   );
 }
 
+type AuthErrorPayload = Partial<AuthSessionResponse> & { message?: string };
+
+async function readJsonSafely(res: Response): Promise<AuthErrorPayload | null> {
+  const raw = await res.text();
+  if (!raw.trim()) return null;
+  try {
+    return JSON.parse(raw) as AuthErrorPayload;
+  } catch {
+    return null;
+  }
+}
+
+function formatUnexpectedResponseError(status: number, action: string): string {
+  return `Server returned HTTP ${status} with an empty or non-JSON response during ${action}. The backend may still be starting up or restarting.`;
+}
+
 export function AuthScreen({
   theme,
   uiLang,
@@ -89,7 +105,11 @@ export function AuthScreen({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
-      const data = await res.json();
+      const data = await readJsonSafely(res);
+      if (!data) {
+        showFormError(formatUnexpectedResponseError(res.status, "sign in"));
+        return;
+      }
       if (!res.ok) {
         showFormError(data.message ?? "Sign in failed.");
         return;
@@ -124,7 +144,11 @@ export function AuthScreen({
           displayName: displayName.trim() || undefined,
         }),
       });
-      const data = await res.json();
+      const data = await readJsonSafely(res);
+      if (!data) {
+        showFormError(formatUnexpectedResponseError(res.status, "sign up"));
+        return;
+      }
       if (!res.ok) {
         showFormError(data.message ?? "Sign up failed.");
         return;
@@ -159,7 +183,11 @@ export function AuthScreen({
           displayName: gmailName.trim() || undefined,
         }),
       });
-      const data = await res.json();
+      const data = await readJsonSafely(res);
+      if (!data) {
+        showFormError(formatUnexpectedResponseError(res.status, "Gmail sign in"));
+        return;
+      }
       if (!res.ok) {
         showFormError(data.message ?? "Gmail sign in failed.");
         return;

@@ -172,10 +172,19 @@ async function main() {
       }
     );
 
-    // Wait briefly for Orchestrator HTTP listener so Vite proxy doesn't log ECONNREFUSED on first page hit
-    for (let i = 0; i < 30; i++) {
-      if (await isPortListening(orchPort)) break;
+    // Wait for Orchestrator /health so Vite proxy doesn't return empty 502s during cold startup
+    let orchReady = false;
+    for (let i = 0; i < 120; i++) {
+      if (await isVoiceRagHealthy(orchPort)) {
+        orchReady = true;
+        break;
+      }
       await new Promise((r) => setTimeout(r, 250));
+    }
+    if (!orchReady) {
+      console.warn(
+        `[start-dev] Orchestrator did not report healthy on :${orchPort} within 30s; starting web UI anyway.`
+      );
     }
   }
 
