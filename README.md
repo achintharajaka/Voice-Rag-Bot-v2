@@ -2,8 +2,6 @@
 
 **Voice RAG Bot** is a private, open-source voice AI assistant and live speech translator built for **Sinhala (`සිංහල`)**, **Tamil (`தமிழ்`)**, and **English**.
 
-> **සිංහල මාර්ගෝපදේශය:** සම්පූර්ණ සිංහල පරිශීලක මාර්ගෝපදේශය සහ තාක්ෂණික පැහැදිලි කිරීම් සඳහා [USER_GUIDE_SI.md](USER_GUIDE_SI.md) කියවන්න.
-
 You can use it in **two ways**:
 1. **Two-Person Natural Conversation (`Conversation` mode):** Speak naturally with the AI like talking to another person. Speak in Sinhala, Tamil, or English, and hear the AI reply in **the same language** or **any of the 3 languages** you choose. If you interrupt while the AI is talking, it immediately stops speaking and listens to you.
 2. **Live Speech Translator (`Translator` mode):** Speak in one language and automatically hear it translated and spoken aloud in another language using specialized Medical, Legal, Civic, or General glossaries and your own uploaded documents.
