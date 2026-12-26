@@ -352,6 +352,8 @@ docker info
 docker compose -f docker-compose.yml up -d
 ```
 
+The project Dockerfiles install pnpm 12.23.0 directly and use `.dockerignore` to exclude host `node_modules`, `dist`, and TypeScript build-cache files. This keeps Windows/macOS/Linux host dependency links from being copied into Linux containers.
+
 If `docker info` reports that it cannot connect to `npipe:////./pipe/dockerDesktopLinuxEngine`, or Docker Desktop reports a backend/WSL error:
 
 1. Open Docker Desktop and wait for the engine status to become ready.
@@ -421,6 +423,14 @@ All telephony transports apply **Voice-Only Telephony Guardrails** (`PCMU`/`PCMA
   - Corepack is not required if pnpm is already installed and `pnpm -v` works. Run pnpm commands normally. If you need Corepack for another workflow, enable/install Corepack for the active Node installation separately.
 - **Docker reports `dockerDesktopLinuxEngine` or "The system cannot find the file specified":**
   - Start Docker Desktop and wait for the engine to be ready. Verify `docker context use desktop-linux` and `docker info`. If the pipe/engine is still missing, update WSL (`wsl --update`) and restart Windows/Docker Desktop as described in the Docker section.
+- **Docker build fails with `Cannot find module .../node_modules/typescript/bin/tsc`:**
+  - Rebuild without cached Docker layers: `docker compose build --no-cache`.
+  - Confirm the repository root contains `.dockerignore` and that it excludes `**/node_modules`, `**/dist`, and `**/*.tsbuildinfo`.
+  - The Dockerfiles install pnpm 12.23.0 directly; do not replace that setup with a different pnpm/Corepack version unless the lockfile and project are updated together.
+- **Docker build fails resolving/downloading `api.nuget.org` (for example `getaddrinfo ENOTFOUND api.nuget.org`)**
+  - Test container DNS with `docker run --rm alpine nslookup api.nuget.org`.
+  - If that fails, restart Docker Desktop, disconnect/reconnect VPN or corporate proxy, and retry the build. Check Docker Desktop's network/DNS settings and any Windows firewall/proxy/VPN rules for `api.nuget.org`.
+  - The `onnxruntime-node` postinstall downloads runtime packages from NuGet; the build requires HTTPS/DNS access to both npm and `api.nuget.org`.
 - **Microphone does not respond or asks repeatedly for permission:**
   - Make sure you opened **http://127.0.0.1:4173** (Chrome/Edge allow microphone access on `127.0.0.1` and `localhost`, whereas plain `http://192.168.x.x` may be blocked by browser security). Check the padlock/microphone icon next to the browser address bar.
 - **The AI stops talking on its own when no one spoke:**
