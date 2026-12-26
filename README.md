@@ -45,11 +45,19 @@ Before running Voice RAG Bot, make sure your computer has these free tools insta
      ```bash
      node -v
      ```
+   - On Windows, NVM for Windows can manage versions:
+     ```powershell
+     nvm install lts
+     nvm use lts
+     node -v
+     ```
+     If `lts` selects a Node release that is incompatible with this repository or another project, use an installed Node 22 LTS version instead. This project requires Node.js 22 or newer.
 2. **pnpm (Package Manager)**
    - If you do not have `pnpm` yet, install it once with:
      ```bash
      npm install -g pnpm
      ```
+     Verify with `pnpm -v`. Corepack is not required when pnpm is already installed. If `corepack enable` reports that Corepack is not recognized, continue with pnpm; enable/install Corepack separately only if a workflow specifically requires it.
 3. **A Microphone and Speakers / Headphones**
    - Headphones or earphones are recommended if you want to interrupt the AI smoothly by voice without your speakers leaking sound back into your microphone.
 4. **(Recommended for 100% Free Offline Chat) Ollama**
@@ -86,6 +94,20 @@ pnpm install
 ```bash
 pnpm build
 ```
+If the build reports that it cannot resolve `@voice-rag/shared`, or its `dist/index.js`/type declarations are missing, remove the shared package's stale incremental TypeScript cache and rebuild:
+
+- **Windows PowerShell:**
+  ```powershell
+  Remove-Item .\packages\shared\tsconfig.tsbuildinfo -Force -ErrorAction SilentlyContinue
+  pnpm build
+  ```
+- **Mac/Linux:**
+  ```bash
+  rm -f packages/shared/tsconfig.tsbuildinfo
+  pnpm build
+  ```
+
+Do not delete `node_modules` unless dependency installation is also failing; the shared package build should generate `packages/shared/dist`.
 
 ### Step 4: Download Speech, Voice & Translation Models (One-Time Download)
 Run the automated setup script to download Silero VAD (voice activity detection), Sinhala/Tamil/English Male & Female Piper neural voices, Whisper speech-to-text, and HuggingFace ONNX embeddings/translation models:
@@ -98,6 +120,8 @@ node scripts/setup-models.mjs --all
   - `node scripts/setup-models.mjs --voices` — All 6 Male & Female voices for SI/TA/EN (~315 MB)
   - `node scripts/setup-models.mjs --asr` — Whisper.cpp binary plus Sinhala (`:8081`), Tamil (`:8082`), and English (`:8084`) speech models (~480 MB)
   - `node scripts/setup-models.mjs --hf` — Offline BGE-M3 embeddings & NLLB-200 translator ONNX weights
+
+At minimum, run `node scripts/setup-models.mjs --core` before running tests that check for `models/vad/silero_vad.onnx`.
 
 ### Step 5: Start the full system
 ```bash
@@ -318,6 +342,30 @@ docker compose up --build
 ```
 Then open **http://127.0.0.1:8080**.
 
+### Windows Docker Desktop check
+
+Docker Desktop must be running before Compose can connect. Start Docker Desktop and wait until its engine is ready, then verify:
+
+```powershell
+docker context use desktop-linux
+docker info
+docker compose -f docker-compose.yml up -d
+```
+
+If `docker info` reports that it cannot connect to `npipe:////./pipe/dockerDesktopLinuxEngine`, or Docker Desktop reports a backend/WSL error:
+
+1. Open Docker Desktop and wait for the engine status to become ready.
+2. In an elevated PowerShell, verify/update WSL and virtualization support:
+   ```powershell
+   wsl --status
+   wsl --update
+   wsl --set-default-version 2
+   ```
+3. Restart Windows if WSL or Windows virtualization features were enabled or updated.
+4. Start Docker Desktop again and retry `docker info`.
+
+The Compose Whisper services use CUDA images. Confirm Docker Desktop GPU support and NVIDIA driver/container support when using GPU acceleration. CPU-only/non-NVIDIA hosts may need to use or modify the Whisper image/configuration instead of assuming the CUDA services will start.
+
 ---
 
 ## 9. Self-Hosted Telephony: LiveKit SIP, Asterisk, FreeSWITCH & OpenSIPS
@@ -364,6 +412,15 @@ All telephony transports apply **Voice-Only Telephony Guardrails** (`PCMU`/`PCMA
 
 ## 10. Troubleshooting for Everyday Users
 
+- **The shared workspace package cannot be resolved (`@voice-rag/shared`, missing `dist/index.js` or declarations):**
+  - The shared package may have stale TypeScript incremental build state or may not have built.
+  - Remove `packages/shared/tsconfig.tsbuildinfo` (PowerShell: `Remove-Item .\packages\shared\tsconfig.tsbuildinfo -Force -ErrorAction SilentlyContinue`) and run `pnpm build` again.
+- **Tests fail because `models/vad/silero_vad.onnx` does not exist:**
+  - Run `node scripts/setup-models.mjs --core` (or `--all` for the full model set), then rerun `pnpm test`.
+- **`corepack` is not recognized:**
+  - Corepack is not required if pnpm is already installed and `pnpm -v` works. Run pnpm commands normally. If you need Corepack for another workflow, enable/install Corepack for the active Node installation separately.
+- **Docker reports `dockerDesktopLinuxEngine` or "The system cannot find the file specified":**
+  - Start Docker Desktop and wait for the engine to be ready. Verify `docker context use desktop-linux` and `docker info`. If the pipe/engine is still missing, update WSL (`wsl --update`) and restart Windows/Docker Desktop as described in the Docker section.
 - **Microphone does not respond or asks repeatedly for permission:**
   - Make sure you opened **http://127.0.0.1:4173** (Chrome/Edge allow microphone access on `127.0.0.1` and `localhost`, whereas plain `http://192.168.x.x` may be blocked by browser security). Check the padlock/microphone icon next to the browser address bar.
 - **The AI stops talking on its own when no one spoke:**
@@ -378,5 +435,6 @@ All telephony transports apply **Voice-Only Telephony Guardrails** (`PCMU`/`PCMA
   ```bash
   pnpm build
   pnpm typecheck
+  node scripts/setup-models.mjs --core
   pnpm test
   ```
