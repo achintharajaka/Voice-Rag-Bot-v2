@@ -70,71 +70,39 @@ Before running Voice RAG Bot, make sure your computer has these free tools insta
 
 ---
 
-## 2. Step-by-Step Installation & First Run
+## 2. Step-by-Step Installation & First Run (Zero Models & Zero Docker Required!)
 
-Open **PowerShell** (Windows) or **Terminal** (Mac/Linux) inside the `Voice Rag Bot` project folder and follow these exact steps in order:
+Voice RAG Bot starts cleanly **without downloading gigabytes of models and without Docker**. You can choose what models and services to download right from the web interface after signing in.
 
-### Step 1: Create your settings file (`.env`)
-Copy `.env.example` to `.env`:
-- **Windows PowerShell:**
-  ```powershell
-  Copy-Item .env.example .env
-  ```
-- **Mac / Linux:**
-  ```bash
-  cp .env.example .env
-  ```
+### Easiest Way (Non-Technical Users)
+- **Windows:** Double-click **`start-windows.bat`** in the project folder.
+- **Mac / Linux:** Run **`./start.sh`** in Terminal.
 
-### Step 2: Install all software dependencies
-```bash
-pnpm install
-```
+It will install packages on first run, start the server, and open **http://127.0.0.1:4173** automatically in your browser.
 
-### Step 3: Build the application
-```bash
-pnpm build
-```
-If the build reports that it cannot resolve `@voice-rag/shared`, or its `dist/index.js`/type declarations are missing, remove the shared package's stale incremental TypeScript cache and rebuild:
+### Or Run Manually in Terminal / PowerShell
+1. Install packages (first time only):
+   ```bash
+   pnpm install
+   ```
+2. Start the app (no `.env` copy or model download required first!):
+   ```bash
+   pnpm dev
+   ```
+3. Open **Google Chrome** or **Microsoft Edge** at **http://127.0.0.1:4173**.
 
-- **Windows PowerShell:**
-  ```powershell
-  Remove-Item .\packages\shared\tsconfig.tsbuildinfo -Force -ErrorAction SilentlyContinue
-  pnpm build
-  ```
-- **Mac/Linux:**
-  ```bash
-  rm -f packages/shared/tsconfig.tsbuildinfo
-  pnpm build
-  ```
+### After Signing In: Setup Wizard & Settings Manager
+1. Sign in with the default admin account (`superadmin@rag.lk` / `12345678`) or create your own account.
+2. Right after login, the **Setup Choice Wizard** lets you pick:
+   - **AI Brain:** Cloud AI (0 MB download — Gemini, OpenAI, Claude, Grok) OR Local Offline AI (Ollama) OR Offline Phrase Translator.
+   - **Languages & Voice Features:** Download only the Whisper speech models and Piper voices you want (English, Sinhala, Tamil).
+   - **Connection Mode:** Browser Voice Studio (built-in, **Zero Docker!**) or optional SIP telephony.
+3. Open **Settings** anytime in the left sidebar to:
+   - **Download, Pause, Resume, Stop/Cancel, or Remove** each individual model or Ollama model with live progress bars, MB/GB sizes, download speed, ETA, and plain-English descriptions.
+   - **Start, Stop, and Restart** local Whisper speech servers (`:8081`, `:8082`, `:8084`) and Ollama (`:11434`) without touching a terminal.
+   - **Optional Docker Manager:** If you ever want optional SIP containers (`Redis`, `LiveKit`, `LiveKit SIP`, `OpenSIPS`), start Docker Desktop, download images with live progress, and start/stop containers straight from **Settings -> Services & Optional Docker**.
 
-Do not delete `node_modules` unless dependency installation is also failing; the shared package build should generate `packages/shared/dist`.
-
-### Step 4: Download Speech, Voice & Translation Models (One-Time Download)
-Run the automated setup script to download Silero VAD (voice activity detection), Sinhala/Tamil/English Male & Female Piper neural voices, Whisper speech-to-text, and HuggingFace ONNX embeddings/translation models:
-```bash
-node scripts/setup-models.mjs --all
-```
-- **Tip (NVIDIA GPU on Windows):** Pass `--cuda` along with `--all` if you have an NVIDIA GPU (`node scripts/setup-models.mjs --all --cuda`).
-- **Smaller / selective downloads:**
-  - `node scripts/setup-models.mjs --core` — VAD + base Sinhala/Tamil TTS only (~210 MB)
-  - `node scripts/setup-models.mjs --voices` — All 6 Male & Female voices for SI/TA/EN (~315 MB)
-  - `node scripts/setup-models.mjs --asr` — Whisper.cpp binary plus Sinhala (`:8081`), Tamil (`:8082`), and English (`:8084`) speech models (~480 MB)
-  - `node scripts/setup-models.mjs --hf` — Offline BGE-M3 embeddings & NLLB-200 translator ONNX weights
-
-At minimum, run `node scripts/setup-models.mjs --core` before running tests that check for `models/vad/silero_vad.onnx`.
-
-### Step 5: Start the full system
-```bash
-pnpm dev
-```
-Wait a few seconds until you see:
-`[start-dev] Voice RAG Bot UI: http://127.0.0.1:4173 | Orchestrator: http://127.0.0.1:3456`
-
-### Step 6: Open in your browser
-Open **Google Chrome** or **Microsoft Edge** and visit:
-- **http://127.0.0.1:4173**
-
-*(On mobile devices on the same Wi-Fi, you can use your computer's local IP address, though microphone access in browsers requires `127.0.0.1`/`localhost` or `https://`.)*
+*(Power users can still optionally run `node scripts/setup-models.mjs --core|--voices|--asr|--hf|--all` from the CLI if preferred.)*
 
 ---
 

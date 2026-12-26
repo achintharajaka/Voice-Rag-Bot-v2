@@ -362,6 +362,7 @@ export interface SubsystemHealth {
   memoryEngineMode?: MemoryEngineMode;
   memoryExternalOk?: boolean;
   memoryDetail?: string;
+  embeddingsMode?: "bge_m3" | "hashed_fallback";
   voiceTransport?: VoiceTransportId;
   voiceTransportOk?: boolean;
   voiceTransportDetail?: string;
@@ -436,6 +437,9 @@ export interface UserPreferences {
   homeStackLayout?: boolean;
   diagnosticsMinimized?: boolean;
   modelsSectionOrder?: string[];
+  setupCompleted?: boolean;
+  selectedLanguages?: LangCode[];
+  whisperHardware?: "cpu" | "cuda";
 }
 
 export type BackupRestoreMode = "replace" | "merge";

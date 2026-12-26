@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /**
- * Unified local dev launcher:
- * - Starts local whisper.cpp HTTP servers (:8081 SI, :8082 TA) if models/bin/whisper-server(.exe) exists
- * - Finds an available port for @voice-rag/orchestrator (default 3456, avoiding port 3000 conflicts)
- * - Starts @voice-rag/orchestrator (spawning @voice-rag/mcp-server over stdio)
- * - Starts @voice-rag/web (Vite React 19 dev server on :4173) wired to ORCHESTRATOR_PORT
+ * Unified zero-model, zero-Docker local launcher:
+ * - Loads .env from project root if present (no error if missing)
+ * - Auto-builds @voice-rag/shared & @voice-rag/mcp-server if dist outputs are missing
+ * - Finds an available port for @voice-rag/orchestrator (default 3456)
+ * - Starts @voice-rag/orchestrator (which also manages any installed Whisper servers via Settings)
+ * - Starts @voice-rag/web (Vite React 19 dev server on :4173)
+ * - Optionally opens the web UI in the default browser when --open is passed
  */
 import fs from "node:fs";
 import net from "node:net";
@@ -12,9 +14,61 @@ import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const MODELS_DIR = path.join(ROOT, "models");
 const children = [];
 let shuttingDown = false;
+const shouldOpenBrowser = process.argv.includes("--open");
+
+function loadDotEnvIfPresent() {
+  const envPath = path.join(ROOT, ".env");
+  if (!fs.existsSync(envPath)) return;
+  try {
+    const raw = fs.readFileSync(envPath, "utf8");
+    for (const rawLine of raw.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#")) continue;
+      const eq = line.indexOf("=");
+      if (eq <= 0) continue;
+      const key = line.slice(0, eq).trim();
+      let val = line.slice(eq + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      if (key && process.env[key] === undefined) {
+        process.env[key] = val;
+      }
+    }
+  } catch {
+    // ignore malformed .env
+  }
+}
+
+function ensureCorePackagesBuilt() {
+  const sharedDist = path.join(ROOT, "packages", "shared", "dist", "index.js");
+  const mcpDist = path.join(ROOT, "apps", "mcp-server", "dist", "index.js");
+
+  if (!fs.existsSync(sharedDist)) {
+    console.log("[start-dev] Building @voice-rag/shared for first run...");
+    const tsbuild = path.join(ROOT, "packages", "shared", "tsconfig.tsbuildinfo");
+    if (fs.existsSync(tsbuild)) fs.rmSync(tsbuild, { force: true });
+    execFileSync("pnpm", ["--filter", "@voice-rag/shared", "build"], {
+      cwd: ROOT,
+      stdio: "inherit",
+      shell: process.platform === "win32",
+    });
+  }
+
+  if (!fs.existsSync(mcpDist)) {
+    console.log("[start-dev] Building @voice-rag/mcp-server for first run...");
+    execFileSync("pnpm", ["--filter", "@voice-rag/mcp-server", "build"], {
+      cwd: ROOT,
+      stdio: "inherit",
+      shell: process.platform === "win32",
+    });
+  }
+}
 
 function isPortListening(port, host = "127.0.0.1") {
   return new Promise((resolve) => {
@@ -87,6 +141,20 @@ function launch(label, cmd, args, cwd = ROOT, extraEnv = {}) {
   return proc;
 }
 
+function openBrowserUrl(url) {
+  try {
+    if (process.platform === "win32") {
+      spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore" }).unref();
+    } else if (process.platform === "darwin") {
+      spawn("open", [url], { detached: true, stdio: "ignore" }).unref();
+    } else {
+      spawn("xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
 function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
@@ -110,45 +178,9 @@ function shutdown() {
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
-const whisperBin = path.join(
-  MODELS_DIR,
-  "bin",
-  process.platform === "win32" ? "whisper-server.exe" : "whisper-server"
-);
-const siModel = path.join(MODELS_DIR, "asr", "ggml-small-sinhala-q8_0.bin");
-const taModel = path.join(MODELS_DIR, "asr", "ggml-tamil-small-q5_1.bin");
-const enModel = path.join(MODELS_DIR, "asr", "ggml-base.en-q5_1.bin");
-
 async function main() {
-  if (fs.existsSync(whisperBin) && fs.existsSync(siModel)) {
-    if (await isPortListening(8081)) {
-      console.log("[start-dev] Port 8081 already in use (reusing existing whisper-si)");
-    } else {
-      launch("whisper-si", whisperBin, ["-m", siModel, "-l", "si", "--port", "8081"]);
-    }
-  } else {
-    console.log("[start-dev] whisper-si not found locally (run `node scripts/setup-models.mjs --asr` to enable)");
-  }
-
-  if (fs.existsSync(whisperBin) && fs.existsSync(taModel)) {
-    if (await isPortListening(8082)) {
-      console.log("[start-dev] Port 8082 already in use (reusing existing whisper-ta)");
-    } else {
-      launch("whisper-ta", whisperBin, ["-m", taModel, "-l", "ta", "--port", "8082"]);
-    }
-  } else {
-    console.log("[start-dev] whisper-ta not found locally (run `node scripts/setup-models.mjs --asr` to enable)");
-  }
-
-  if (fs.existsSync(whisperBin) && fs.existsSync(enModel)) {
-    if (await isPortListening(8084)) {
-      console.log("[start-dev] Port 8084 already in use (reusing existing whisper-en)");
-    } else {
-      launch("whisper-en", whisperBin, ["-m", enModel, "-l", "en", "--port", "8084"]);
-    }
-  } else {
-    console.log("[start-dev] whisper-en not found locally (run `node scripts/setup-models.mjs --asr` to enable English ASR)");
-  }
+  loadDotEnvIfPresent();
+  ensureCorePackagesBuilt();
 
   const preferredOrchPort = Number(process.env.ORCHESTRATOR_PORT ?? "3456");
   const { port: orchPort, alreadyRunning } = await resolveOrchestratorPort(preferredOrchPort);
@@ -194,7 +226,14 @@ async function main() {
     WEB_PORT: String(webPort),
   });
 
-  console.log(`[start-dev] Voice RAG Bot UI: http://127.0.0.1:${webPort} | Orchestrator: http://127.0.0.1:${orchPort}`);
+  const webUrl = `http://127.0.0.1:${webPort}`;
+  console.log(`[start-dev] Voice RAG Bot UI: ${webUrl} | Orchestrator: http://127.0.0.1:${orchPort}`);
+  console.log("[start-dev] First run starts with zero heavy models and zero Docker.");
+  console.log("[start-dev] Sign in at the web UI (default: superadmin@rag.lk / 12345678) to choose & download models/services.");
+
+  if (shouldOpenBrowser) {
+    setTimeout(() => openBrowserUrl(webUrl), 1800);
+  }
 }
 
 main().catch((err) => {

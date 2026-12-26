@@ -1099,21 +1099,35 @@ describe("Voice Orchestrator pipeline units", () => {
     }
   });
 
-  it("resolves monorepo silero_vad.onnx even when process.cwd() is apps/orchestrator", () => {
+  it("resolves monorepo silero_vad.onnx and zero-docker browser_ws default even when process.cwd() is apps/orchestrator", () => {
     const originalCwd = process.cwd();
     const originalVadEnv = process.env.VAD_MODEL_PATH;
+    const originalTransportEnv = process.env.VOICE_TRANSPORT;
     try {
       delete process.env.VAD_MODEL_PATH;
+      delete process.env.VOICE_TRANSPORT;
       process.chdir(path.resolve(import.meta.dirname, "../.."));
+      const expectedRootVad = path.resolve(
+        import.meta.dirname,
+        "../../../..",
+        "models",
+        "vad",
+        "silero_vad.onnx"
+      );
       const cfg = loadOrchestratorConfig();
-      expect(cfg.vadModelPath).toMatch(/models[\\/]+vad[\\/]+silero_vad\.onnx$/);
-      expect(fs.existsSync(cfg.vadModelPath)).toBe(true);
+      expect(cfg.vadModelPath).toBe(expectedRootVad);
+      expect(cfg.voiceTransport?.transport).toBe("browser_ws");
     } finally {
       process.chdir(originalCwd);
       if (originalVadEnv === undefined) {
         delete process.env.VAD_MODEL_PATH;
       } else {
         process.env.VAD_MODEL_PATH = originalVadEnv;
+      }
+      if (originalTransportEnv === undefined) {
+        delete process.env.VOICE_TRANSPORT;
+      } else {
+        process.env.VOICE_TRANSPORT = originalTransportEnv;
       }
     }
   });

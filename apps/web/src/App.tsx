@@ -4,6 +4,7 @@ import {
   Database,
   Mic,
   Moon,
+  Settings,
   ShieldAlert,
   SlidersHorizontal,
   Sun,
@@ -30,15 +31,20 @@ import {
   type MemoryEngineInsights,
   type MemoryEngineMode,
   type MemoryRecord,
+  type ModelDownloadState,
+  type OptionalDockerServiceId,
   type ReplyLanguageMode,
   type SavedConversationTurn,
   type ServerControlEvent,
+  type ServicesSnapshot,
   type SubsystemHealth,
+  type SystemCapabilitiesSummary,
   type UiLanguage,
   type UserPreferences,
   type VoiceGender,
   type VoiceRagBackupBundle,
   type VoiceTransportHealth,
+  type VoiceTransportId,
   type VoiceTransportPublicConfig,
 } from "@voice-rag/shared";
 import { AboutInfoView } from "./components/AboutInfoView.js";
@@ -60,6 +66,8 @@ import {
   SkeletonLines,
   SuccessCheck,
 } from "./components/MotionPrimitives.js";
+import { SettingsView } from "./components/SettingsView.js";
+import { SetupWizardModal } from "./components/SetupWizardModal.js";
 import { StudioView } from "./components/StudioView.js";
 import { VoiceWebSocketClient, type SessionSettings } from "./lib/audio-client.js";
 import { getCopy } from "./lib/i18n.js";
@@ -235,6 +243,12 @@ export function App() {
   const [googleOAuthEnabled, setGoogleOAuthEnabled] = useState(false);
   const [initialAuthError, setInitialAuthError] = useState<string | null>(null);
   const [showAccountModal, setShowAccountModal] = useState(false);
+  const [setupCompleted, setSetupCompleted] = useState<boolean>(true);
+  const [showSetupWizard, setShowSetupWizard] = useState(false);
+  const [downloadStates, setDownloadStates] = useState<ModelDownloadState[]>([]);
+  const [servicesSnapshot, setServicesSnapshot] = useState<ServicesSnapshot | null>(null);
+  const [capabilities, setCapabilities] = useState<SystemCapabilitiesSummary | null>(null);
+  const browserRecognitionRef = useRef<{ stop: () => void } | null>(null);
 
   const [uiLanguage, setUiLanguage] = useState<UiLanguage>(() => {
     const saved = localStorage.getItem(UI_LANG_KEY);
@@ -335,7 +349,7 @@ export function App() {
   // Voice Transport & SIP / PBX State
   const [voiceTransportConfig, setVoiceTransportConfig] =
     useState<VoiceTransportPublicConfig>({
-      transport: "livekit",
+      transport: "browser_ws",
       livekitUrl: "ws://127.0.0.1:7880",
       livekitApiKey: "devkey",
       hasLivekitSecret: true,
@@ -741,6 +755,38 @@ export function App() {
     }
   }, [authFetch]);
 
+  const loadDownloadsAndServices = useCallback(async () => {
+    try {
+      const [catRes, svcRes] = await Promise.all([
+        authFetch("/api/models/catalog"),
+        authFetch("/api/services"),
+      ]);
+      if (catRes.ok) {
+        const cat = (await catRes.json()) as {
+          downloads?: ModelDownloadState[];
+          capabilities?: SystemCapabilitiesSummary;
+        };
+        if (cat.downloads) setDownloadStates(cat.downloads);
+        if (cat.capabilities) setCapabilities(cat.capabilities);
+      }
+      if (svcRes.ok) {
+        const svc = (await svcRes.json()) as ServicesSnapshot & {
+          capabilities?: SystemCapabilitiesSummary;
+        };
+        setServicesSnapshot({
+          nativeServices: svc.nativeServices ?? [],
+          ollama: svc.ollama,
+          docker: svc.docker,
+          whisperHardware: svc.whisperHardware ?? "cpu",
+          platform: svc.platform ?? "",
+        });
+        if (svc.capabilities) setCapabilities(svc.capabilities);
+      }
+    } catch {
+      // ignore offline
+    }
+  }, [authFetch]);
+
   const applyServerPreferences = useCallback(
     (p: UserPreferences) => {
       if (p.theme === "light" || p.theme === "dark") setTheme(p.theme);
@@ -779,6 +825,9 @@ export function App() {
           normalizeSectionOrder(p.modelsSectionOrder, DEFAULT_MODELS_SECTION_ORDER)
         );
       }
+      if (typeof p.setupCompleted === "boolean") {
+        setSetupCompleted(p.setupCompleted);
+      }
     },
     [
       updateDiagnosticsMinimized,
@@ -810,11 +859,13 @@ export function App() {
       loadProviderHints(),
       loadMemoryEngineStatus(),
       loadVoiceTransport(),
+      loadDownloadsAndServices(),
     ]);
   }, [
     applyServerPreferences,
     authFetch,
     loadConversations,
+    loadDownloadsAndServices,
     loadGlossaries,
     loadKnowledgeAndMemories,
     loadMemoryEngineStatus,
@@ -827,6 +878,7 @@ export function App() {
     let active = true;
 
     const hydrateWorkspace = async () => {
+      let loadedSetupDone = false;
       try {
         const prefsRes = await authFetch("/api/preferences");
         if (prefsRes.ok && active) {
@@ -835,12 +887,19 @@ export function App() {
           };
           if (p) {
             applyServerPreferences(p);
+            loadedSetupDone = p.setupCompleted === true;
           }
         }
       } catch {
         // ignore
       } finally {
-        if (active) prefsHydratedRef.current = true;
+        if (active) {
+          prefsHydratedRef.current = true;
+          setSetupCompleted(loadedSetupDone);
+          if (!loadedSetupDone) {
+            setShowSetupWizard(true);
+          }
+        }
       }
 
       await Promise.all([
@@ -850,6 +909,7 @@ export function App() {
         loadProviderHints(),
         loadMemoryEngineStatus(),
         loadVoiceTransport(),
+        loadDownloadsAndServices(),
       ]);
     };
 
@@ -863,10 +923,11 @@ export function App() {
     authFetch,
     applyServerPreferences,
     loadConversations,
-    loadKnowledgeAndMemories,
+    loadDownloadsAndServices,
     loadGlossaries,
-    loadProviderHints,
+    loadKnowledgeAndMemories,
     loadMemoryEngineStatus,
+    loadProviderHints,
     loadVoiceTransport,
   ]);
 
@@ -895,6 +956,7 @@ export function App() {
           homeStackLayout,
           diagnosticsMinimized,
           modelsSectionOrder,
+          setupCompleted,
         } satisfies UserPreferences),
       });
     }, 350);
@@ -921,6 +983,7 @@ export function App() {
     homeStackLayout,
     diagnosticsMinimized,
     modelsSectionOrder,
+    setupCompleted,
   ]);
 
   const refreshHealth = useCallback(async () => {
@@ -950,6 +1013,10 @@ export function App() {
       void loadProviderHints();
       void loadMemoryEngineStatus();
       void loadVoiceTransport();
+      void loadDownloadsAndServices();
+    } else if (activeTab === "settings") {
+      void loadDownloadsAndServices();
+      void refreshHealth();
     } else if (activeTab === "studio" || activeTab === "info") {
       void refreshHealth();
     }
@@ -957,6 +1024,7 @@ export function App() {
     authToken,
     authUser,
     activeTab,
+    loadDownloadsAndServices,
     loadKnowledgeAndMemories,
     loadGlossaries,
     loadProviderHints,
@@ -975,6 +1043,26 @@ export function App() {
 
         case "system_status":
           setHealth(evt.services);
+          break;
+
+        case "downloads_update":
+          setDownloadStates(evt.items);
+          break;
+
+        case "services_update":
+          setServicesSnapshot((prev) => ({
+            nativeServices: evt.nativeServices,
+            docker: evt.docker,
+            ollama: prev?.ollama ?? {
+              cliInstalled: false,
+              running: false,
+              host: "http://127.0.0.1:11434",
+              models: [],
+              detail: "",
+            },
+            whisperHardware: prev?.whisperHardware ?? "cpu",
+            platform: prev?.platform ?? "",
+          }));
           break;
 
         case "transcript_source":
@@ -1174,10 +1262,54 @@ export function App() {
     []
   );
 
+  const speakWithBrowserFallback = useCallback(
+    (text: string, lang: LangCode) => {
+      if (typeof window === "undefined" || !("speechSynthesis" in window)) return false;
+      try {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang =
+          lang === "sin_Sinh" ? "si-LK" : lang === "tam_Taml" ? "ta-LK" : "en-US";
+        window.speechSynthesis.speak(utter);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    []
+  );
+
+  const isServerTtsReadyForLang = useCallback(
+    (lang: LangCode): boolean => {
+      if (!health) return false;
+      if (lang === "sin_Sinh") return Boolean(health.ttsSi);
+      if (lang === "tam_Taml") return Boolean(health.ttsTa);
+      return Boolean(health.ttsEn);
+    },
+    [health]
+  );
+
+  const isServerWhisperReadyForLang = useCallback(
+    (lang: LangCode): boolean => {
+      if (!health) return true;
+      if (lang === "sin_Sinh") return health.whisperSi !== "offline";
+      if (lang === "tam_Taml") return health.whisperTa !== "offline";
+      return health.whisperEn !== "offline";
+    },
+    [health]
+  );
+
   const toggleSpeakerMic = async (role: LangCode, tgt: LangCode) => {
     const client = clientRef.current;
     if (!client) return;
     setBannerError(null);
+
+    if (browserRecognitionRef.current) {
+      browserRecognitionRef.current.stop();
+      browserRecognitionRef.current = null;
+      setMicActive(false);
+      return;
+    }
 
     if (micActive && speakerRole === role) {
       await client.stopMicrophone();
@@ -1187,6 +1319,78 @@ export function App() {
 
     setSpeakerRole(role);
     setTargetLang(tgt);
+
+    // Zero-model friendly fallback: if local Whisper for this language is offline,
+    // use browser SpeechRecognition if available so non-technical users can still speak immediately.
+    if (!isServerWhisperReadyForLang(role)) {
+      const win = window as unknown as {
+        SpeechRecognition?: new () => {
+          lang: string;
+          continuous: boolean;
+          interimResults: boolean;
+          onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
+          onerror: ((e: { error?: string }) => void) | null;
+          onend: (() => void) | null;
+          start: () => void;
+          stop: () => void;
+        };
+        webkitSpeechRecognition?: new () => {
+          lang: string;
+          continuous: boolean;
+          interimResults: boolean;
+          onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
+          onerror: ((e: { error?: string }) => void) | null;
+          onend: (() => void) | null;
+          start: () => void;
+          stop: () => void;
+        };
+      };
+      const SpeechRec = win.SpeechRecognition ?? win.webkitSpeechRecognition;
+      if (SpeechRec) {
+        try {
+          const rec = new SpeechRec();
+          rec.lang =
+            role === "sin_Sinh" ? "si-LK" : role === "tam_Taml" ? "ta-LK" : "en-US";
+          rec.continuous = interactionMode === "conversation";
+          rec.interimResults = false;
+          rec.onresult = (event) => {
+            const idx = event.results.length - 1;
+            const res = event.results[idx];
+            const transcript = res?.[0]?.transcript?.trim();
+            if (transcript) {
+              client.sendTextTurn(transcript, role, tgt, interactionMode, replyLangMode);
+            }
+          };
+          rec.onerror = (err) => {
+            setMicActive(false);
+            browserRecognitionRef.current = null;
+            if (err.error && err.error !== "aborted" && err.error !== "no-speech") {
+              setBannerError(
+                `Browser speech error (${err.error}). Download local Whisper in Settings for offline mic.`
+              );
+            }
+          };
+          rec.onend = () => {
+            setMicActive(false);
+            browserRecognitionRef.current = null;
+          };
+          rec.start();
+          browserRecognitionRef.current = rec;
+          setMicActive(true);
+          showToast(
+            "Using browser speech recognition (download Whisper in Settings for 100% offline use)."
+          );
+          return;
+        } catch {
+          // fall through to helpful error below
+        }
+      }
+      setBannerError(
+        "Local Whisper speech recognition is not downloaded yet. Open Settings -> Models & Downloads to download Whisper, or type your message below."
+      );
+      return;
+    }
+
     if (!micActive) {
       try {
         await client.startMicrophone();
@@ -1229,6 +1433,14 @@ export function App() {
     const trimmed = text.trim();
     if (!trimmed) return;
     setBannerError(null);
+    if (!isServerTtsReadyForLang(lang)) {
+      if (!speakWithBrowserFallback(trimmed, lang)) {
+        setBannerError(
+          "No offline voice downloaded for this language yet. Download it in Settings -> Models & Downloads."
+        );
+      }
+      return;
+    }
     clientRef.current?.speakText(trimmed, lang, voiceGender);
   };
 
@@ -1984,12 +2196,190 @@ export function App() {
         : lang === "tam_Taml"
           ? "வணக்கம், குரல் சோதனை வெற்றிகரமாக உள்ளது"
           : "Hello, neural voice synthesis test completed.";
+    if (!isServerTtsReadyForLang(lang)) {
+      if (speakWithBrowserFallback(samplePhrase, lang)) {
+        showToast("Playing browser fallback voice (download Piper voice in Settings for offline quality).");
+      } else {
+        setBannerError("Voice model not downloaded yet. Open Settings to download this voice.");
+      }
+      return;
+    }
     if (connected) {
       clientRef.current?.speakText(samplePhrase, lang, gender);
       showToast(`Testing ${gender} voice (${lang})`);
     } else {
       setBannerError("WebSocket disconnected; cannot test voice right now.");
     }
+  };
+
+  // Download & Service Manager Handlers
+  const postDownloadAction = async (
+    endpoint: string,
+    body?: Record<string, unknown>
+  ) => {
+    setBannerError(null);
+    const res = await authFetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      items?: ModelDownloadState[];
+      message?: string;
+    };
+    if (!res.ok) {
+      setBannerError(data.message ?? `Request failed (${res.status})`);
+      return;
+    }
+    if (data.items) setDownloadStates(data.items);
+  };
+
+  const handleStartDownload = (id: string) =>
+    postDownloadAction("/api/downloads/start", { id });
+  const handlePauseDownload = (id: string) =>
+    postDownloadAction("/api/downloads/pause", { id });
+  const handleCancelDownload = (id: string) =>
+    postDownloadAction("/api/downloads/cancel", { id });
+  const handleDeleteModel = async (id: string) => {
+    await postDownloadAction("/api/downloads/delete", { id });
+    await loadDownloadsAndServices();
+    await refreshHealth();
+  };
+  const handlePauseAllDownloads = () => postDownloadAction("/api/downloads/pause-all");
+  const handleResumeAllDownloads = () => postDownloadAction("/api/downloads/resume-all");
+  const handleCancelAllDownloads = () => postDownloadAction("/api/downloads/cancel-all");
+
+  const postServiceAction = async (
+    endpoint: string,
+    body?: Record<string, unknown>
+  ) => {
+    setBannerError(null);
+    const res = await authFetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+    });
+    const data = (await res.json().catch(() => ({}))) as Partial<ServicesSnapshot> & {
+      message?: string;
+    };
+    if (!res.ok) {
+      setBannerError(data.message ?? `Service action failed (${res.status})`);
+      return;
+    }
+    if (data.nativeServices && data.docker && data.ollama) {
+      setServicesSnapshot({
+        nativeServices: data.nativeServices,
+        ollama: data.ollama,
+        docker: data.docker,
+        whisperHardware: data.whisperHardware ?? "cpu",
+        platform: data.platform ?? "",
+      });
+    }
+    await refreshHealth();
+  };
+
+  const handleStartService = (id: string) =>
+    postServiceAction(`/api/services/${encodeURIComponent(id)}/start`);
+  const handleStopService = (id: string) =>
+    postServiceAction(`/api/services/${encodeURIComponent(id)}/stop`);
+  const handleRestartService = (id: string) =>
+    postServiceAction(`/api/services/${encodeURIComponent(id)}/restart`);
+  const handlePullDockerService = (id: OptionalDockerServiceId) =>
+    postServiceAction(`/api/services/docker/${encodeURIComponent(id)}/pull`);
+  const handleStopPullDockerService = (id: OptionalDockerServiceId) =>
+    postServiceAction(`/api/services/docker/${encodeURIComponent(id)}/pull-stop`);
+  const handleRemoveDockerService = (id: OptionalDockerServiceId, removeImage: boolean) =>
+    postServiceAction(`/api/services/docker/${encodeURIComponent(id)}/remove`, {
+      removeImage,
+    });
+
+  const handleCompleteSetupWizard = async (plan: {
+    aiProvider?: AiProviderId;
+    aiModel?: string;
+    aiApiKey?: string;
+    memoryEngine?: MemoryEngineId;
+    voiceTransport?: VoiceTransportId;
+    selectedLanguages: LangCode[];
+    whisperHardware: "cpu" | "cuda";
+    downloadIds: string[];
+    openSettingsAfter: boolean;
+  }) => {
+    setSetupCompleted(true);
+    setShowSetupWizard(false);
+    if (plan.selectedLanguages.length > 0 && !plan.selectedLanguages.includes(speakerRole)) {
+      setSpeakerRole(plan.selectedLanguages[0]!);
+    }
+
+    if (authUser?.role === "superadmin") {
+      if (plan.aiProvider) {
+        setAiProvider(plan.aiProvider);
+        if (plan.aiModel) {
+          setProviderModelsMap((p) => ({ ...p, [plan.aiProvider!]: plan.aiModel! }));
+        }
+        const preset = PROVIDER_CATALOG[plan.aiProvider];
+        if (!preset.requiresApiKey || plan.aiApiKey) {
+          await authFetch("/api/ai/config", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              provider: plan.aiProvider,
+              model: plan.aiModel || preset.defaultModels[0] || "",
+              ...(plan.aiApiKey ? { apiKey: plan.aiApiKey } : {}),
+            }),
+          }).catch(() => undefined);
+          await loadProviderHints();
+        }
+      }
+
+      if (plan.memoryEngine && plan.memoryEngine !== memoryEngine) {
+        await saveMemoryEngineSelection(
+          plan.memoryEngine,
+          "embedded",
+          memoryExternalUrls[plan.memoryEngine]
+        );
+      }
+
+      if (plan.voiceTransport && plan.voiceTransport !== voiceTransportConfig.transport) {
+        await authFetch("/api/voice-transport/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ transport: plan.voiceTransport }),
+        }).catch(() => undefined);
+        await loadVoiceTransport();
+      }
+
+      if (plan.downloadIds.length > 0) {
+        await postDownloadAction("/api/downloads/batch", { ids: plan.downloadIds });
+      }
+    }
+
+    await authFetch("/api/preferences", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        setupCompleted: true,
+        selectedLanguages: plan.selectedLanguages,
+        whisperHardware: plan.whisperHardware,
+      } satisfies UserPreferences),
+    }).catch(() => undefined);
+
+    if (plan.openSettingsAfter) {
+      setActiveTab("settings");
+      showToast("Setup saved! Downloading your selected models in Settings.", true);
+    } else {
+      showToast("Setup completed — ready to start!", true);
+    }
+    await refreshHealth();
+  };
+
+  const handleSkipSetupWizard = async () => {
+    setSetupCompleted(true);
+    setShowSetupWizard(false);
+    await authFetch("/api/preferences", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ setupCompleted: true } satisfies UserPreferences),
+    }).catch(() => undefined);
   };
 
   if (authChecking) {
@@ -2052,6 +2442,17 @@ export function App() {
                 <SlidersHorizontal size={19} />
               </span>
               <span>{copy.nav.models}</span>
+            </button>
+
+            <button
+              type="button"
+              className={`m3-rail-item ${activeTab === "settings" ? "active" : ""}`}
+              onClick={() => setActiveTab("settings")}
+            >
+              <span className="m3-rail-pill">
+                <Settings size={19} />
+              </span>
+              <span>{copy.nav.settings}</span>
             </button>
 
             <button
@@ -2196,6 +2597,7 @@ export function App() {
             memoryEngine={memoryEngine}
             onQuickSwitchProvider={handleQuickSwitchProvider}
             onOpenModels={() => setActiveTab("models")}
+            onOpenSettings={() => setActiveTab("settings")}
             onOpenMemory={() => setActiveTab("memory")}
             onOpenSetupGuide={(topic) => {
               setFocusedInfoTopic(topic);
@@ -2331,7 +2733,42 @@ export function App() {
             health={health}
             sectionOrder={modelsSectionOrder}
             onChangeSectionOrder={updateModelsSectionOrder}
+            onOpenSettings={() => setActiveTab("settings")}
             onReturnToStudio={() => setActiveTab("studio")}
+          />
+        )}
+
+        {activeTab === "settings" && (
+          <SettingsView
+            uiLang={uiLanguage}
+            onChangeUiLang={setUiLanguage}
+            theme={theme}
+            onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            userRole={authUser.role}
+            downloads={downloadStates}
+            services={servicesSnapshot}
+            capabilities={capabilities}
+            autoLearnEnabled={autoLearnEnabled}
+            onToggleAutoLearn={() => setAutoLearnEnabled((v) => !v)}
+            onStartDownload={handleStartDownload}
+            onPauseDownload={handlePauseDownload}
+            onCancelDownload={handleCancelDownload}
+            onDeleteModel={handleDeleteModel}
+            onPauseAll={handlePauseAllDownloads}
+            onResumeAll={handleResumeAllDownloads}
+            onCancelAll={handleCancelAllDownloads}
+            onStartService={handleStartService}
+            onStopService={handleStopService}
+            onRestartService={handleRestartService}
+            onPullDockerService={handlePullDockerService}
+            onStopPullDockerService={handleStopPullDockerService}
+            onRemoveDockerService={handleRemoveDockerService}
+            onRefreshAll={async () => {
+              await Promise.all([loadDownloadsAndServices(), refreshHealth()]);
+            }}
+            onOpenWizard={() => setShowSetupWizard(true)}
+            onOpenAccountModal={() => setShowAccountModal(true)}
+            onOpenModelsTab={() => setActiveTab("models")}
           />
         )}
 
@@ -2403,6 +2840,14 @@ export function App() {
         </button>
         <button
           type="button"
+          className={`mobile-nav-item ${activeTab === "settings" ? "active" : ""}`}
+          onClick={() => setActiveTab("settings")}
+        >
+          <Settings size={18} />
+          <span>{copy.nav.settings}</span>
+        </button>
+        <button
+          type="button"
           className={`mobile-nav-item ${activeTab === "memory" ? "active" : ""}`}
           onClick={() => setActiveTab("memory")}
         >
@@ -2435,7 +2880,24 @@ export function App() {
           onUpdateEmail={handleUpdateEmail}
           onChangePassword={handleChangePassword}
           onClearAllData={handleClearAllData}
+          onOpenSettings={() => setActiveTab("settings")}
           onLogout={handleLogout}
+        />
+      )}
+
+      {showSetupWizard && (
+        <SetupWizardModal
+          uiLang={uiLanguage}
+          userRole={authUser.role}
+          currentAiProvider={aiProvider}
+          currentMemoryEngine={memoryEngine}
+          currentTransport={voiceTransportConfig.transport}
+          downloads={downloadStates}
+          services={servicesSnapshot}
+          capabilities={capabilities}
+          onStartOllamaService={() => handleStartService("ollama")}
+          onComplete={handleCompleteSetupWizard}
+          onSkip={handleSkipSetupWizard}
         />
       )}
     </div>

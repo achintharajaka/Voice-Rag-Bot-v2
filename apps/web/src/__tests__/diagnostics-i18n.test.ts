@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { SubsystemHealth } from "@voice-rag/shared";
+import {
+  formatCatalogBytes,
+  MODEL_CATALOG,
+  OLLAMA_RECOMMENDED_MODELS,
+  OPTIONAL_DOCKER_SERVICES,
+  type SubsystemHealth,
+} from "@voice-rag/shared";
 import { computeServiceDiagnostics } from "../lib/diagnostics.js";
 import { GUIDE_TOPICS } from "../lib/guide-content.js";
 import { I18N } from "../lib/i18n.js";
@@ -168,5 +174,31 @@ describe("Web i18n, Guide Encyclopedia & Service Diagnostics", () => {
     const enBackupKeys = Object.keys(I18N.en.backup).sort();
     expect(Object.keys(I18N.si.backup).sort()).toEqual(enBackupKeys);
     expect(Object.keys(I18N.ta.backup).sort()).toEqual(enBackupKeys);
+
+    const enSettingsKeys = Object.keys(I18N.en.settings).sort();
+    expect(Object.keys(I18N.si.settings).sort()).toEqual(enSettingsKeys);
+    expect(Object.keys(I18N.ta.settings).sort()).toEqual(enSettingsKeys);
+
+    const enWizardKeys = Object.keys(I18N.en.wizard).sort();
+    expect(Object.keys(I18N.si.wizard).sort()).toEqual(enWizardKeys);
+    expect(Object.keys(I18N.ta.wizard).sort()).toEqual(enWizardKeys);
+  });
+
+  it("provides complete non-technical model, Ollama, and optional Docker catalog metadata", () => {
+    expect(MODEL_CATALOG.length).toBeGreaterThanOrEqual(10);
+    for (const item of MODEL_CATALOG) {
+      expect(item.name.length).toBeGreaterThan(3);
+      expect(item.friendlyPurpose.length).toBeGreaterThan(10);
+      expect(item.whenNeeded.length).toBeGreaterThan(5);
+      expect(item.estimatedBytes).toBeGreaterThan(0);
+    }
+    expect(OLLAMA_RECOMMENDED_MODELS.length).toBeGreaterThanOrEqual(3);
+    expect(OPTIONAL_DOCKER_SERVICES.map((d) => d.id)).toEqual([
+      "redis",
+      "livekit-server",
+      "livekit-sip",
+      "opensips",
+    ]);
+    expect(formatCatalogBytes(1024 * 1024)).toBe("1.0 MB");
   });
 });

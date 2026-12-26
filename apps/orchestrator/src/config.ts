@@ -18,6 +18,7 @@ export interface VoiceModelPaths {
 export interface OrchestratorConfig {
   host: string;
   port: number;
+  modelsDir?: string;
   hfCacheDir: string;
   hfLocalOnly: boolean;
 
@@ -60,6 +61,36 @@ export interface OrchestratorConfig {
 
 const WORKSPACE_ROOT = path.resolve(import.meta.dirname, "../../..");
 
+let dotEnvLoaded = false;
+function loadRootDotEnvIfPresent(): void {
+  if (dotEnvLoaded) return;
+  dotEnvLoaded = true;
+  const envPath = path.join(WORKSPACE_ROOT, ".env");
+  if (!fs.existsSync(envPath)) return;
+  try {
+    const raw = fs.readFileSync(envPath, "utf8");
+    for (const rawLine of raw.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#")) continue;
+      const eq = line.indexOf("=");
+      if (eq <= 0) continue;
+      const key = line.slice(0, eq).trim();
+      let val = line.slice(eq + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      if (key && process.env[key] === undefined) {
+        process.env[key] = val;
+      }
+    }
+  } catch {
+    // ignore malformed .env
+  }
+}
+
 function resolveWorkspacePath(
   rawPath: string | undefined,
   fallbackSubpath: string
@@ -71,12 +102,11 @@ function resolveWorkspacePath(
     if (!path.isAbsolute(candidate)) {
       const fromRoot = path.resolve(WORKSPACE_ROOT, candidate);
       if (fs.existsSync(fromRoot)) return fromRoot;
+      return fromRoot;
     }
     return fromCwd;
   }
-  const rootFallback = path.resolve(WORKSPACE_ROOT, fallbackSubpath);
-  if (fs.existsSync(rootFallback)) return rootFallback;
-  return path.resolve(process.cwd(), fallbackSubpath);
+  return path.resolve(WORKSPACE_ROOT, fallbackSubpath);
 }
 
 function firstExisting(candidates: string[], fallback: string): string {
@@ -87,6 +117,7 @@ function firstExisting(candidates: string[], fallback: string): string {
 }
 
 export function loadOrchestratorConfig(): OrchestratorConfig {
+  loadRootDotEnvIfPresent();
   const rawProvider = (process.env.LLM_PROVIDER ?? "ollama").toLowerCase() as AiProviderId;
   const validProviders: AiProviderId[] = [
     "ollama",
@@ -112,7 +143,7 @@ export function loadOrchestratorConfig(): OrchestratorConfig {
       process.env.TTS_SI_MODEL ?? "",
       path.join(ttsRoot, "si", "si_LK-sinhala-medium.onnx"),
     ],
-    path.join(ttsRoot, "si", "si_LK-sinhala-medium.onnx")
+    path.join(ttsRoot, "si", "female", "si_LK-sinhala-medium.onnx")
   );
   const siFemaleTokens = firstExisting(
     [
@@ -121,7 +152,7 @@ export function loadOrchestratorConfig(): OrchestratorConfig {
       process.env.TTS_SI_TOKENS ?? "",
       path.join(ttsRoot, "si", "tokens.txt"),
     ],
-    path.join(ttsRoot, "si", "tokens.txt")
+    path.join(ttsRoot, "si", "female", "tokens.txt")
   );
 
   const siMaleModel = path.resolve(
@@ -171,7 +202,7 @@ export function loadOrchestratorConfig(): OrchestratorConfig {
     process.env.TTS_EN_MALE_TOKENS ?? path.join(ttsRoot, "en", "male", "tokens.txt")
   );
 
-  const rawTransport = (process.env.VOICE_TRANSPORT ?? "livekit")
+  const rawTransport = (process.env.VOICE_TRANSPORT ?? "browser_ws")
     .split("#")[0]!
     .trim()
     .toLowerCase() as VoiceTransportId;
@@ -186,12 +217,13 @@ export function loadOrchestratorConfig(): OrchestratorConfig {
   ];
   const voiceTransportId: VoiceTransportId = validTransports.includes(rawTransport)
     ? rawTransport
-    : "livekit";
+    : "browser_ws";
   const parsedSipPort = Number(process.env.SIP_PORT ?? "5060");
 
   return {
     host: process.env.ORCHESTRATOR_HOST ?? "127.0.0.1",
     port: Number(process.env.ORCHESTRATOR_PORT ?? "3456"),
+    modelsDir: modelsRoot,
     hfCacheDir: resolveWorkspacePath(
       process.env.HF_CACHE_DIR,
       path.join("models", "hf-cache")

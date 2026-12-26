@@ -196,9 +196,9 @@ pnpm dev   # Or scripts/start_whisper_servers.ps1`,
         whyUsed:
           "Cloud speech recognition charges per minute and struggles with mixed Sri Lankan terminology. Running 3 local Whisper ports keeps English separate from Sinhala/Tamil so scripts never get confused.",
         setupSteps: [
-          "Make sure Whisper GGML models are downloaded inside `models/whisper/` (see README setup script).",
-          "Start the full stack via `pnpm dev` or launch the local whisper servers so ports 8081, 8082, and 8084 respond on `/health`.",
-          "Wait 5–10 seconds for large Sinhala/Tamil models to load into memory, then click 'Refresh Checks' on Home.",
+          "Open Settings -> Models & Downloads in this web app (no terminal commands needed!).",
+          "Download 'Whisper Speech Engine' plus only the languages you want (English, Sinhala, and/or Tamil).",
+          "In Settings -> Services & Optional Docker, click Start next to each Whisper server (ports 8081, 8082, 8084) or let them auto-start when finished downloading.",
         ],
       },
       si: {
@@ -244,8 +244,8 @@ pnpm dev   # Or scripts/start_whisper_servers.ps1`,
         whyUsed:
           "Without Silero VAD, the system sends background room noise to Whisper or forces you to wait until the bot finishes talking. Silero allows instant human-like 'barge-in'.",
         setupSteps: [
-          "Ensure `models/vad/silero_vad.onnx` exists in the project `models/vad` folder.",
-          "Restart the orchestrator if the file was added recently; Home will switch from 'RMS fallback' to 'Silero VAD ONNX: Ready'.",
+          "Open Settings -> Models & Downloads and click Download on 'Smart Speech & Interrupt Detector (Silero VAD)' (~2 MB).",
+          "It activates automatically once downloaded — Home will switch from 'RMS fallback' to 'Silero VAD ONNX: Ready'.",
         ],
       },
       si: {
@@ -289,8 +289,8 @@ pnpm dev   # Or scripts/start_whisper_servers.ps1`,
         whyUsed:
           "Even if your internet disconnects or a cloud AI API fails, NLLB-200 translates accurately between Sinhala, Tamil, and English with zero external servers.",
         setupSteps: [
-          "Ensure the NLLB ONNX model files are placed under `models/nllb-200-distilled-600M/` (via setup script).",
-          "Once loaded on startup, the Translation Bridge badge turns green automatically.",
+          "Open Settings -> Models & Downloads and download 'Offline Translation Bridge (Meta NLLB-200 600M)' only if you need offline translation without Gemini/OpenAI/Ollama.",
+          "Once downloaded, it loads immediately into memory without restarting the app.",
         ],
       },
       si: {
@@ -333,8 +333,8 @@ pnpm dev   # Or scripts/start_whisper_servers.ps1`,
         whyUsed:
           "Most free voice bots sound robotic or don't support Sinhala and Sri Lankan Tamil at all. Piper and MMS ONNX synthesize natural speech offline with zero per-character fees.",
         setupSteps: [
-          "Ensure the neural voice files exist inside `models/tts/`.",
-          "Go to Models -> Trilingual Voice Models to test Sinhala, Tamil, and English female/male voices with one click.",
+          "Open Settings -> Models & Downloads and download only the female or male voices you want (English, Sinhala, and/or Tamil, ~63 MB each).",
+          "Once downloaded, go to Models -> Trilingual Voice Models to select and test your voice immediately.",
         ],
       },
       si: {
@@ -519,10 +519,10 @@ docker compose --profile telephony up -d
         whyUsed:
           "Recommended default for running a real Sri Lankan phone hotline: automatically handles PCMU/PCMA/Opus codecs, barge-in, DTMF keypads, and transferring calls to a human agent.",
         setupSteps: [
-          "Install Docker Desktop on Windows/Mac or Docker Engine on Linux.",
-          "In the project folder run: `docker compose --profile telephony up -d` (this starts Redis, livekit-server, and livekit-sip).",
-          "In Models -> Voice Transport, select 'LiveKit (Self-Hosted)', enter your PBX domain/credentials (or leave local), and click 'Test Connection'.",
-          "Browser Studio (`browser_ws`) continues working even if you haven't started Docker yet.",
+          "Docker is completely optional — Browser Studio (`browser_ws`) works natively without Docker.",
+          "If you want LiveKit + SIP containers, open Settings -> Services & Optional Docker in this web app.",
+          "Click 'Start Docker Desktop' if needed, then download (pull) and start `redis`, `livekit-server`, and `livekit-sip` right from the browser with live progress.",
+          "In Models -> Voice Transport, select 'LiveKit (Self-Hosted)' and click 'Test Connection'.",
         ],
       },
       si: {

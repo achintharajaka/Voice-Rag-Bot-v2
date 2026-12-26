@@ -56,6 +56,7 @@ interface AccountModalProps {
     newPassword: string
   ) => Promise<{ ok: boolean; message: string }>;
   onClearAllData: () => Promise<void>;
+  onOpenSettings?: () => void;
   onLogout: () => Promise<void>;
 }
 
@@ -74,6 +75,7 @@ export function AccountModal({
   onUpdateEmail,
   onChangePassword,
   onClearAllData,
+  onOpenSettings,
   onLogout,
 }: AccountModalProps) {
   const copy = getCopy(uiLang);
@@ -384,9 +386,23 @@ export function AccountModal({
           <span style={{ fontSize: "0.8rem", color: "var(--md-on-surface-variant)" }}>
             {copy.account.signedInAs} {user.authProvider}
           </span>
-          <button type="button" className="m3-btn" onClick={() => void onLogout()}>
-            <LogOut size={15} /> {copy.account.signOutBtn}
-          </button>
+          <div className="chips-row">
+            {onOpenSettings && (
+              <button
+                type="button"
+                className="m3-btn tonal"
+                onClick={() => {
+                  onClose();
+                  onOpenSettings();
+                }}
+              >
+                {copy.nav.settings}
+              </button>
+            )}
+            <button type="button" className="m3-btn" onClick={() => void onLogout()}>
+              <LogOut size={15} /> {copy.account.signOutBtn}
+            </button>
+          </div>
         </div>
       </div>
     </div>

@@ -319,6 +319,7 @@ export class OpenVikingMcpClient {
     externalConnected: boolean;
     hasApiKey?: boolean;
     namespace?: string;
+    embeddingsMode?: "bge_m3" | "hashed_fallback";
   }> {
     return this.callJsonTool(
       "get_memory_engine_status",
@@ -329,7 +330,16 @@ export class OpenVikingMcpClient {
         externalConnected: true,
         hasApiKey: false,
         namespace: "default",
+        embeddingsMode: "hashed_fallback",
       }
+    );
+  }
+
+  async reloadEmbeddings(): Promise<{ embeddingsMode: "bge_m3" | "hashed_fallback" }> {
+    return this.callJsonTool(
+      "reload_embeddings",
+      {},
+      { embeddingsMode: "hashed_fallback" }
     );
   }
 

@@ -318,6 +318,21 @@ export function createOpenVikingMcpServer(store: OpenVikingStore): McpServer {
     }
   );
 
+  // 14b. reload_embeddings
+  server.registerTool(
+    "reload_embeddings",
+    {
+      title: "Reload Local Embedding Model",
+      description:
+        "Reloads local ONNX embedding model (BGE-M3) from models/hf-cache without restarting the server.",
+      inputSchema: {},
+    },
+    async () => {
+      const res = await store.reloadEmbeddings();
+      return { content: [{ type: "text", text: JSON.stringify(res) }] };
+    }
+  );
+
   // 15. set_memory_engine
   server.registerTool(
     "set_memory_engine",

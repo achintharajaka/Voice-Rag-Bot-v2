@@ -33,7 +33,7 @@ export class VoiceActivityDetector extends EventEmitter<VadEvents> {
   private fallbackBuffer: number[] = [];
   private silenceSamples = 0;
   private speechSamples = 0;
-  public readonly usingSileroOnnx: boolean;
+  public usingSileroOnnx: boolean;
 
   constructor(
     private readonly modelPath: string,
@@ -41,14 +41,20 @@ export class VoiceActivityDetector extends EventEmitter<VadEvents> {
     private readonly trailSilenceMs = 350
   ) {
     super();
+    this.usingSileroOnnx = this.tryLoadSilero();
+  }
 
-    if (fs.existsSync(modelPath)) {
+  private tryLoadSilero(): boolean {
+    if (!fs.existsSync(this.modelPath)) {
+      return false;
+    }
+    try {
       this.vad = new sherpaOnnx.Vad(
         {
           sileroVad: {
-            model: modelPath,
-            threshold,
-            minSilenceDuration: Math.max(0.1, trailSilenceMs / 1000),
+            model: this.modelPath,
+            threshold: this.threshold,
+            minSilenceDuration: Math.max(0.1, this.trailSilenceMs / 1000),
             minSpeechDuration: 0.2,
             windowSize: SILERO_WINDOW_SAMPLES,
             maxSpeechDuration: 30,
@@ -60,13 +66,17 @@ export class VoiceActivityDetector extends EventEmitter<VadEvents> {
         },
         30
       );
-      this.usingSileroOnnx = true;
-    } else {
-      this.usingSileroOnnx = false;
-      console.warn(
-        `[VAD] ${modelPath} not found; using RMS energy gate until setup-models runs.`
-      );
+      return true;
+    } catch {
+      this.vad = null;
+      return false;
     }
+  }
+
+  reloadIfReady(): boolean {
+    if (this.usingSileroOnnx && this.vad) return true;
+    this.usingSileroOnnx = this.tryLoadSilero();
+    return this.usingSileroOnnx;
   }
 
   pushInt16Frame(pcmBytes: Buffer | Uint8Array): void {

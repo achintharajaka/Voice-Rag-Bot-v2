@@ -5,10 +5,12 @@ export interface UiCopy {
   nav: {
     studio: string;
     models: string;
+    settings: string;
     memory: string;
     info: string;
     homeHeader: string;
     modelsHeader: string;
+    settingsHeader: string;
     memoryHeader: string;
     infoHeader: string;
     accountSettings: string;
@@ -348,6 +350,44 @@ export interface UiCopy {
     clearFocusBtn: string;
     noResults: string;
   };
+  settings: {
+    pageTitle: string;
+    pageSubtitle: string;
+    tabDownloads: string;
+    tabServices: string;
+    tabGeneral: string;
+    reopenWizardBtn: string;
+    openAccountBtn: string;
+    freeSpaceLabel: string;
+    pauseAllBtn: string;
+    resumeAllBtn: string;
+    cancelAllBtn: string;
+    downloadBtn: string;
+    pauseBtn: string;
+    resumeBtn: string;
+    stopCancelBtn: string;
+    deleteBtn: string;
+    retryBtn: string;
+    startServiceBtn: string;
+    stopServiceBtn: string;
+    restartServiceBtn: string;
+    pullDockerBtn: string;
+    stopPullDockerBtn: string;
+    removeDockerBtn: string;
+    startDockerDesktopBtn: string;
+    zeroDockerBanner: string;
+    noAdminNotice: string;
+  };
+  wizard: {
+    title: string;
+    subtitle: string;
+    step1Title: string;
+    step2Title: string;
+    step3Title: string;
+    skipZeroDownloadBtn: string;
+    saveAndDownloadBtn: string;
+    savingBtn: string;
+  };
 }
 
 export const I18N: Record<UiLanguage, UiCopy> = {
@@ -356,10 +396,12 @@ export const I18N: Record<UiLanguage, UiCopy> = {
     nav: {
       studio: "Home",
       models: "Models",
+      settings: "Settings",
       memory: "Memory",
       info: "About & Setup",
       homeHeader: "Voice Studio & System Status",
       modelsHeader: "AI, Memory & Telephony Engines",
+      settingsHeader: "Settings, Downloads & Services",
       memoryHeader: "Knowledge Base & Personal Memory",
       infoHeader: "About This System & Setup Guide",
       accountSettings: "User Settings",
@@ -726,6 +768,48 @@ export const I18N: Record<UiLanguage, UiCopy> = {
       clearFocusBtn: "Show All Guides",
       noResults: "No tools matched your search query.",
     },
+    settings: {
+      pageTitle: "Settings, Model Downloads & Services",
+      pageSubtitle:
+        "Download only the voices and models you want, pause or cancel anytime, and control local or optional Docker services without touching a terminal.",
+      tabDownloads: "Models & Downloads",
+      tabServices: "Services & Optional Docker",
+      tabGeneral: "General & Account",
+      reopenWizardBtn: "Run Setup Wizard",
+      openAccountBtn: "Account & Backup",
+      freeSpaceLabel: "Free disk space",
+      pauseAllBtn: "Pause All",
+      resumeAllBtn: "Resume All",
+      cancelAllBtn: "Stop All",
+      downloadBtn: "Download",
+      pauseBtn: "Pause",
+      resumeBtn: "Resume",
+      stopCancelBtn: "Stop",
+      deleteBtn: "Remove",
+      retryBtn: "Retry",
+      startServiceBtn: "Start",
+      stopServiceBtn: "Stop",
+      restartServiceBtn: "Restart",
+      pullDockerBtn: "Download Image",
+      stopPullDockerBtn: "Stop Download",
+      removeDockerBtn: "Remove Container",
+      startDockerDesktopBtn: "Start Docker Desktop",
+      zeroDockerBanner:
+        "Good news: Docker is NOT required! Voice chat, translation, uploaded files, Cloud AI, and Ollama all run natively on your computer. Only use Docker containers below if you want advanced SIP phone lines.",
+      noAdminNotice:
+        "Only a Superadmin can download, delete, or start/stop system models and services. You can still view status and adjust your personal language & theme below.",
+    },
+    wizard: {
+      title: "Welcome! Choose Your Models & Services",
+      subtitle:
+        "Voice RAG Bot started cleanly with zero heavy downloads and zero Docker. Pick what you want to use — you can change, pause, or download more anytime in Settings.",
+      step1Title: "1. Choose How the AI Thinks (AI Brain)",
+      step2Title: "2. Choose Languages & Voice Downloads (Only What You Need)",
+      step3Title: "3. Connection Mode (No Docker Needed)",
+      skipZeroDownloadBtn: "Start Now Without Downloads (0 MB)",
+      saveAndDownloadBtn: "Save Choices & Open Settings",
+      savingBtn: "Saving...",
+    },
   },
 
   si: {
@@ -733,10 +817,12 @@ export const I18N: Record<UiLanguage, UiCopy> = {
     nav: {
       studio: "මුල් පිටුව",
       models: "මොඩල",
+      settings: "සැකසුම්",
       memory: "මතකය",
       info: "විස්තර සහ පිහිටුවීම",
       homeHeader: "හඬ මැදිරිය සහ පද්ධති තත්ත්වය",
       modelsHeader: "AI, මතකය සහ දුරකථන එන්ජින්",
+      settingsHeader: "සැකසුම්, බාගත කිරීම් සහ සේවා",
       memoryHeader: "දැනුම් ගබඩාව සහ පුද්ගලික මතකය",
       infoHeader: "පද්ධතිය පිළිබඳ විස්තර සහ සැකසුම් මාර්ගෝපදේශය",
       accountSettings: "පරිශීලක සැකසුම්",
@@ -1100,6 +1186,48 @@ export const I18N: Record<UiLanguage, UiCopy> = {
       clearFocusBtn: "සියලු මාර්ගෝපදේශ පෙන්වන්න",
       noResults: "ඔබ සෙවූ වචනයට ගැලපෙන මෙවලමක් හමු නොවීය.",
     },
+    settings: {
+      pageTitle: "සැකසුම්, මොඩල බාගත කිරීම් සහ සේවා",
+      pageSubtitle:
+        "ඔබට අවශ්‍ය හඬ සහ මොඩල පමණක් බාගත කරන්න. ඕනෑම වේලාවක Pause, Resume හෝ නතර කළ හැක.",
+      tabDownloads: "මොඩල සහ බාගත කිරීම්",
+      tabServices: "සේවා සහ Docker (අත්‍යවශ්‍ය නොවේ)",
+      tabGeneral: "සාමාන්‍ය සහ ගිණුම",
+      reopenWizardBtn: "ආරම්භක සැකසුම් විවෘත කරන්න",
+      openAccountBtn: "ගිණුම සහ Backup",
+      freeSpaceLabel: "ඉතිරි ඉඩ ප්‍රමාණය",
+      pauseAllBtn: "සියල්ල විරාම ගන්වන්න",
+      resumeAllBtn: "සියල්ල නැවත අරඹන්න",
+      cancelAllBtn: "සියල්ල නවතන්න",
+      downloadBtn: "බාගන්න",
+      pauseBtn: "විරාමය (Pause)",
+      resumeBtn: "දිගටම කරන්න",
+      stopCancelBtn: "නවතන්න",
+      deleteBtn: "ඉවත් කරන්න",
+      retryBtn: "නැවත උත්සාහ කරන්න",
+      startServiceBtn: "අරඹන්න",
+      stopServiceBtn: "නවතන්න",
+      restartServiceBtn: "නැවත අරඹන්න",
+      pullDockerBtn: "රූපය බාගන්න",
+      stopPullDockerBtn: "බාගැනීම නවතන්න",
+      removeDockerBtn: "ඉවත් කරන්න",
+      startDockerDesktopBtn: "Docker Desktop අරඹන්න",
+      zeroDockerBanner:
+        "ශුභ ආරංචියක්: සාමාන්‍ය භාවිතයට Docker අවශ්‍ය නොවේ! හඬ සංවාද, ගොනු සෙවීම, Cloud AI සහ Ollama කෙලින්ම ක්‍රියාත්මක වේ.",
+      noAdminNotice:
+        "මොඩල බාගැනීම හෝ සේවා පාලනය කිරීමට Superadmin අවසරය අවශ්‍ය වේ.",
+    },
+    wizard: {
+      title: "සාදරයෙන් පිළිගනිමු! ඔබට අවශ්‍ය මොඩල සහ සේවා තෝරන්න",
+      subtitle:
+        "පද්ධතිය බර මොඩල හෝ Docker නොමැතිව සරලව ආරම්භ වී ඇත. ඔබ කැමති සේවා පමණක් පහතින් තෝරන්න.",
+      step1Title: "1. AI බුද්ධි මොළය තෝරන්න",
+      step2Title: "2. භාෂා සහ කථන මොඩල තෝරන්න (අවශ්‍ය දේ පමණි)",
+      step3Title: "3. සම්බන්ධතා ක්‍රමය (Docker අවශ්‍ය නොවේ)",
+      skipZeroDownloadBtn: "බාගැනීම් නොමැතිව දැන් අරඹන්න (0 MB)",
+      saveAndDownloadBtn: "තේරීම් සුරකින්න සහ Settings වෙත යන්න",
+      savingBtn: "සුරකිමින්...",
+    },
   },
 
   ta: {
@@ -1107,10 +1235,12 @@ export const I18N: Record<UiLanguage, UiCopy> = {
     nav: {
       studio: "முகப்பு",
       models: "மாதிரிகள்",
+      settings: "அமைப்புகள்",
       memory: "நினைவகம்",
       info: "வழிகாட்டி & அமைப்பு",
       homeHeader: "குரல் ஸ்டுடியோ & கணினி நிலை",
       modelsHeader: "AI, நினைவகம் & தொலைபேசி இயந்திரங்கள்",
+      settingsHeader: "அமைப்புகள், பதிவிறக்கங்கள் & சேவைகள்",
       memoryHeader: "அறிவுத் தளம் & தனிப்பட்ட நினைவகம்",
       infoHeader: "இந்த கணினி பற்றி & அமைப்பு வழிகாட்டி",
       accountSettings: "பயனர் அமைப்புகள்",
@@ -1474,6 +1604,48 @@ export const I18N: Record<UiLanguage, UiCopy> = {
       focusedBanner: "முகப்பில் தேர்ந்தெடுக்கப்பட்ட சேவைக்கான அமைப்பு வழிகாட்டி:",
       clearFocusBtn: "அனைத்து வழிகாட்டிகளையும் காட்டு",
       noResults: "உங்கள் தேடலுக்குப் பொருந்தும் கருவிகள் இல்லை.",
+    },
+    settings: {
+      pageTitle: "அமைப்புகள், மாதிரி பதிவிறக்கங்கள் & சேவைகள்",
+      pageSubtitle:
+        "உங்களுக்குத் தேவையான குரல் & AI மாதிரிகளை மட்டும் பதிவிறக்கவும். எந்நேரமும் இடைநிறுத்தவோ (Pause) ரத்து செய்யவோ முடியும்.",
+      tabDownloads: "மாதிரிகள் & பதிவிறக்கங்கள்",
+      tabServices: "சேவைகள் & விருப்ப Docker",
+      tabGeneral: "பொது & கணக்கு",
+      reopenWizardBtn: "அமைப்பு வழிகாட்டியைத் திற",
+      openAccountBtn: "கணக்கு & காப்பு",
+      freeSpaceLabel: "காலி இடம்",
+      pauseAllBtn: "அனைத்தையும் இடைநிறுத்து",
+      resumeAllBtn: "அனைத்தையும் தொடர்",
+      cancelAllBtn: "அனைத்தையும் நிறுத்து",
+      downloadBtn: "பதிவிறக்கு",
+      pauseBtn: "இடைநிறுத்து",
+      resumeBtn: "தொடர்",
+      stopCancelBtn: "நிறுத்து",
+      deleteBtn: "நீக்கு",
+      retryBtn: "மீண்டும் முயற்சி",
+      startServiceBtn: "தொடங்கு",
+      stopServiceBtn: "நிறுத்து",
+      restartServiceBtn: "மீண்டும் தொடங்கு",
+      pullDockerBtn: "Image பதிவிறக்கு",
+      stopPullDockerBtn: "நிறுத்து",
+      removeDockerBtn: "நீக்கு",
+      startDockerDesktopBtn: "Docker Desktop தொடங்கு",
+      zeroDockerBanner:
+        "நற்செய்தி: சாதாரண பயன்பாட்டிற்கு Docker தேவையில்லை! குரல் உரையாடல், ஆவணத் தேடல், Cloud AI மற்றும் Ollama நேரடியாக இயங்கும்.",
+      noAdminNotice:
+        "கணினி மாதிரிகளைப் பதிவிறக்கவோ சேவைகளைத் தொடங்கவோ முதன்மை நிர்வாகி அனுமதி தேவை.",
+    },
+    wizard: {
+      title: "நல்வரவு! உங்கள் மாதிரிகள் & சேவைகளைத் தேர்ந்தெடுக்கவும்",
+      subtitle:
+        "கணினி எவ்வித கனமான மாதிரிகளும் Docker-உம் இன்றி எளிமையாகத் தொடங்கியுள்ளது. உங்களுக்குத் தேவையானவற்றை மட்டும் தேர்ந்தெடுக்கவும்.",
+      step1Title: "1. AI மூளையைத் தேர்ந்தெடுக்கவும்",
+      step2Title: "2. மொழிகள் & குரல் பதிவிறக்கங்களைத் தேர்ந்தெடுக்கவும்",
+      step3Title: "3. இணைப்பு முறை (Docker தேவையில்லை)",
+      skipZeroDownloadBtn: "பதிவிறக்கமின்றி இப்போதே தொடங்கு (0 MB)",
+      saveAndDownloadBtn: "சேமித்து Settings திறக்கவும்",
+      savingBtn: "சேமிக்கிறது...",
     },
   },
 };

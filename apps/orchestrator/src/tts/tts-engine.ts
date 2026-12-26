@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import sherpaOnnx from "sherpa-onnx-node";
 import * as piperPhonemize from "piper-phonemize-node";
 import type { LangCode, VoiceAvailability, VoiceGender } from "@voice-rag/shared";
@@ -26,8 +27,46 @@ export class DualTtsEngine {
 
   constructor(
     private readonly voiceConfigs: Record<LangCode, Record<VoiceGender, VoiceModelPaths>>,
-    private readonly numThreads = 4
+    private readonly numThreads = 4,
+    private readonly modelsDir?: string
   ) {}
+
+  private resolveCandidates(lang: LangCode, gender: VoiceGender): VoiceModelPaths[] {
+    const primary = this.voiceConfigs[lang][gender];
+    const candidates: VoiceModelPaths[] = [primary];
+
+    if (this.modelsDir) {
+      const ttsRoot = path.join(this.modelsDir, "tts");
+      if (lang === "sin_Sinh" && gender === "female") {
+        candidates.unshift({
+          modelPath: path.join(ttsRoot, "si", "female", "si_LK-sinhala-medium.onnx"),
+          tokensPath: path.join(ttsRoot, "si", "female", "tokens.txt"),
+          mode: "piper",
+          espeakVoice: "si",
+        });
+        candidates.push({
+          modelPath: path.join(ttsRoot, "si", "si_LK-sinhala-medium.onnx"),
+          tokensPath: path.join(ttsRoot, "si", "tokens.txt"),
+          mode: "piper",
+          espeakVoice: "si",
+        });
+      } else if (lang === "tam_Taml" && gender === "female") {
+        candidates.unshift({
+          modelPath: path.join(ttsRoot, "ta", "female", "ta_IN-HemaLatha-medium.onnx"),
+          tokensPath: path.join(ttsRoot, "ta", "female", "tokens.txt"),
+          mode: "piper",
+          espeakVoice: "ta",
+        });
+        candidates.push({
+          modelPath: path.join(ttsRoot, "ta", "model.onnx"),
+          tokensPath: path.join(ttsRoot, "ta", "tokens.txt"),
+          mode: "mms",
+          espeakVoice: "ta",
+        });
+      }
+    }
+    return candidates;
+  }
 
   async init(): Promise<void> {
     if (this.initPromise) return this.initPromise;
@@ -35,19 +74,36 @@ export class DualTtsEngine {
       const tasks: Promise<void>[] = [];
       for (const lang of ["sin_Sinh", "tam_Taml", "eng_Latn"] as LangCode[]) {
         for (const gender of ["female", "male"] as VoiceGender[]) {
-          const spec = this.voiceConfigs[lang][gender];
           tasks.push(
-            this.loadModel(lang, gender, spec).then((loaded) => {
-              if (loaded) {
-                this.voices[lang][gender] = loaded;
-              }
-            })
+            this.reloadVoice(lang, gender).then(() => undefined)
           );
         }
       }
       await Promise.all(tasks);
     })();
     return this.initPromise;
+  }
+
+  async reloadVoice(lang: LangCode, gender: VoiceGender): Promise<boolean> {
+    const candidates = this.resolveCandidates(lang, gender);
+    for (const spec of candidates) {
+      const loaded = await this.loadModel(lang, gender, spec);
+      if (loaded) {
+        this.voices[lang][gender] = loaded;
+        return true;
+      }
+    }
+    delete this.voices[lang][gender];
+    return false;
+  }
+
+  unloadVoice(lang: LangCode, gender: VoiceGender): void {
+    delete this.voices[lang][gender];
+  }
+
+  async reloadAll(): Promise<void> {
+    this.initPromise = null;
+    await this.init();
   }
 
   getStatus(): {

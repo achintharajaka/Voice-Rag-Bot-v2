@@ -94,6 +94,7 @@ interface StudioViewProps {
   memoryEngine: MemoryEngineId;
   onQuickSwitchProvider: (provider: AiProviderId) => void;
   onOpenModels: () => void;
+  onOpenSettings: () => void;
   onOpenMemory: () => void;
   onOpenSetupGuide: (topic: InfoTopicId) => void;
   onRefreshHealth: () => Promise<void> | void;
@@ -162,6 +163,7 @@ export function StudioView({
   memoryEngine,
   onQuickSwitchProvider,
   onOpenModels,
+  onOpenSettings,
   onOpenMemory,
   onOpenSetupGuide,
   onRefreshHealth,
@@ -488,6 +490,16 @@ export function StudioView({
                             >
                               <HelpCircle size={13} /> {copy.diagnostics.setupGuideBtn}
                             </button>
+                            {item.canManageInSettings && (
+                              <button
+                                type="button"
+                                className="m3-btn tonal"
+                                style={{ minHeight: 30, padding: "0 11px", fontSize: "0.78rem" }}
+                                onClick={onOpenSettings}
+                              >
+                                <Wrench size={13} /> {copy.nav.settings}
+                              </button>
+                            )}
                             {item.actionTab === "models" && (
                               <button
                                 type="button"

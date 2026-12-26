@@ -897,7 +897,18 @@ export class OpenVikingStore {
 
   async getMemoryEngineStatus() {
     await this.init();
-    return this.memoryEngines!.getConfig();
+    return {
+      ...this.memoryEngines!.getConfig(),
+      embeddingsMode: this.embeddings.mode,
+    };
+  }
+
+  async reloadEmbeddings(): Promise<{ embeddingsMode: "bge_m3" | "hashed_fallback" }> {
+    await this.init();
+    const mode = this.embeddings.reload
+      ? await this.embeddings.reload()
+      : this.embeddings.mode;
+    return { embeddingsMode: mode };
   }
 
   async setMemoryEngineConfig(next: Partial<MemoryEngineRuntimeConfig>) {

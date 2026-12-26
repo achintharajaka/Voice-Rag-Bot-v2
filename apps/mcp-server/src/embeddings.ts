@@ -1,15 +1,20 @@
+import fs from "node:fs";
+import path from "node:path";
 import { env, pipeline } from "@huggingface/transformers";
 
 export const BGE_M3_DIMENSIONS = 1024;
 
-type FeatureExtractionPipeline = (
+type FeatureExtractionPipeline = ((
   texts: string | string[],
   options?: { pooling?: "mean" | "cls" | "none"; normalize?: boolean }
-) => Promise<{ data: Float32Array | number[]; dims: number[] }>;
+) => Promise<{ data: Float32Array | number[]; dims: number[] }>) & {
+  dispose?: () => Promise<void>;
+};
 
 export interface EmbeddingProvider {
   readonly mode: "bge_m3" | "hashed_fallback";
   init(): Promise<void>;
+  reload?(): Promise<"bge_m3" | "hashed_fallback">;
   embed(text: string): Promise<number[]>;
   embedBatch(texts: string[]): Promise<number[][]>;
 }
@@ -78,6 +83,24 @@ export class MultilingualEmbeddingEngine implements EmbeddingProvider {
     private readonly disableRemoteDownload = false
   ) {}
 
+  hasLocalCache(): boolean {
+    if (this.disableRemoteDownload) return false;
+    const modelDir = path.join(this.cacheDir, ...this.modelId.split("/"));
+    const requiredFiles = [
+      "config.json",
+      "tokenizer.json",
+      path.join("onnx", "model_quantized.onnx"),
+    ];
+    return requiredFiles.every((rel) => {
+      const full = path.join(modelDir, rel);
+      try {
+        return fs.existsSync(full) && fs.statSync(full).size > 0;
+      } catch {
+        return false;
+      }
+    });
+  }
+
   async init(): Promise<void> {
     if (this.initPromise) return this.initPromise;
     this.initPromise = (async () => {
@@ -86,18 +109,30 @@ export class MultilingualEmbeddingEngine implements EmbeddingProvider {
         return;
       }
 
+      // First-run simplicity: do not auto-download ~590 MB from HuggingFace on boot.
+      // Load BGE-M3 only when already cached locally in models/hf-cache/.
+      if (!this.hasLocalCache()) {
+        this.extractor = null;
+        this.mode = "hashed_fallback";
+        console.error(
+          `[MCP:Embeddings] ${this.modelId} not downloaded yet; using fast built-in local vectors (zero download).`
+        );
+        return;
+      }
+
       env.cacheDir = this.cacheDir;
       env.localModelPath = this.cacheDir;
-      env.allowRemoteModels = !this.localOnly;
+      env.allowRemoteModels = false;
       env.allowLocalModels = true;
 
       try {
         const pipe = await pipeline("feature-extraction", this.modelId, {
           dtype: "q8",
+          local_files_only: true,
         });
         this.extractor = pipe as unknown as FeatureExtractionPipeline;
         this.mode = "bge_m3";
-        console.error(`[MCP:Embeddings] Loaded ${this.modelId} (ONNX q8)`);
+        console.error(`[MCP:Embeddings] Loaded ${this.modelId} (ONNX q8, local cache)`);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         console.error(
@@ -108,6 +143,17 @@ export class MultilingualEmbeddingEngine implements EmbeddingProvider {
       }
     })();
     return this.initPromise;
+  }
+
+  async reload(): Promise<"bge_m3" | "hashed_fallback"> {
+    if (this.extractor?.dispose) {
+      await this.extractor.dispose().catch(() => undefined);
+    }
+    this.extractor = null;
+    this.initPromise = null;
+    this.cache.clear();
+    await this.init();
+    return this.mode;
   }
 
   async embed(text: string): Promise<number[]> {

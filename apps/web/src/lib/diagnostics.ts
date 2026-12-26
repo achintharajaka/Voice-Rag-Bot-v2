@@ -17,7 +17,8 @@ export interface ServiceDiagnosticItem {
   statusBadge: string;
   detail: string;
   setupTopic: InfoTopicId;
-  actionTab?: "models" | "memory";
+  actionTab?: "models" | "memory" | "settings";
+  canManageInSettings?: boolean;
 }
 
 export interface SystemDiagnosticsSummary {
@@ -146,6 +147,7 @@ export function computeServiceDiagnostics(
           } (${missingWhispers.join(", ")})`,
     setupTopic: "whisper",
     actionTab: "models",
+    canManageInSettings: true,
   });
 
   // 3. Silero VAD
@@ -158,6 +160,7 @@ export function computeServiceDiagnostics(
     detail: health.vad ? d.messages.vadOnnx : d.messages.vadFallback,
     setupTopic: "vad",
     actionTab: "models",
+    canManageInSettings: true,
   });
 
   // 4. NLLB-200 Translation Bridge
@@ -170,6 +173,7 @@ export function computeServiceDiagnostics(
     detail: health.nllb ? d.messages.nllbReady : d.messages.nllbMissing,
     setupTopic: "nllb",
     actionTab: "models",
+    canManageInSettings: true,
   });
 
   // 5. Neural TTS Voices
@@ -199,6 +203,7 @@ export function computeServiceDiagnostics(
     detail: ttsStatus === "ok" ? d.messages.ttsReady : d.messages.ttsPartial,
     setupTopic: "tts",
     actionTab: "models",
+    canManageInSettings: true,
   });
 
   // 6. Memory & RAG Engine

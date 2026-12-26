@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import Fastify, { type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
@@ -7,14 +9,20 @@ import {
   AiRuntimeConfigSchema,
   BackupExportRequestSchema,
   BackupImportRequestSchema,
+  BatchDownloadBodySchema,
   DialectHintSchema,
+  DockerPullBodySchema,
   DomainModeSchema,
   EncryptedSecretsEnvelopeSchema,
   LangCodeSchema,
   MEMORY_ENGINE_CATALOG,
+  MODEL_CATALOG,
   MemoryEngineIdSchema,
   MemoryEngineRuntimeConfigSchema,
+  OLLAMA_RECOMMENDED_MODELS,
+  OPTIONAL_DOCKER_SERVICES,
   PROVIDER_CATALOG,
+  SAFE_DOWNLOAD_ID_REGEX,
   VOICE_TRANSPORT_CATALOG,
   VoiceTransportConfigSchema,
   type AiProviderId,
@@ -30,20 +38,27 @@ import {
   type BackupSupermemoryProfileRecord,
   type ConversationSessionSummary,
   type GlossaryRecord,
+  type LangCode,
   type MemoryEngineId,
+  type OptionalDockerServiceId,
   type SavedConversationTurn,
+  type ServerControlEvent,
   type SessionTurnRecord,
   type TelephonyCodec,
   type UserPreferences,
+  type VoiceGender,
   type VoiceRagBackupBundle,
   type VoiceTransportRuntimeConfig,
 } from "@voice-rag/shared";
+import type WebSocket from "ws";
 import { z, ZodError } from "zod";
 import { loadOrchestratorConfig } from "./config.js";
 import { AsrEngine } from "./asr/asr-engine.js";
 import { OpenVikingMcpClient } from "./mcp/mcp-client.js";
+import { ModelDownloadManager } from "./models/download-manager.js";
 import { NllbTranslator } from "./nmt/nllb-translator.js";
 import { LlmRefinementEngine } from "./llm/refinement-stream.js";
+import { ServiceProcessManager } from "./services/service-manager.js";
 import { DualTtsEngine } from "./tts/tts-engine.js";
 import {
   decryptBackupSecrets,
@@ -55,7 +70,6 @@ import {
 } from "./storage/local-store.js";
 import { VoiceSessionOrchestrator } from "./session/voice-session-orchestrator.js";
 import { VoiceTransportManager } from "./transport/transport-manager.js";
-import { VoiceActivityDetector } from "./vad/silero-vad.js";
 
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -199,6 +213,24 @@ const ChangePasswordBodySchema = z
   })
   .strict();
 
+const DownloadIdBodySchema = z
+  .object({
+    id: z.string().regex(SAFE_DOWNLOAD_ID_REGEX),
+  })
+  .strict();
+
+const TTS_VOICE_MODEL_MAP: Record<string, { lang: LangCode; gender: VoiceGender }> = {
+  tts_si_female: { lang: "sin_Sinh", gender: "female" },
+  tts_si_male: { lang: "sin_Sinh", gender: "male" },
+  tts_ta_female: { lang: "tam_Taml", gender: "female" },
+  tts_ta_mms: { lang: "tam_Taml", gender: "female" },
+  tts_ta_male: { lang: "tam_Taml", gender: "male" },
+  tts_en_female: { lang: "eng_Latn", gender: "female" },
+  tts_en_male: { lang: "eng_Latn", gender: "male" },
+};
+
+const WORKSPACE_ROOT = path.resolve(import.meta.dirname, "../../..");
+
 function extractBearerToken(request: FastifyRequest): string | undefined {
   const authHeader = request.headers.authorization;
   if (authHeader && authHeader.startsWith("Bearer ")) {
@@ -262,14 +294,114 @@ async function main(): Promise<void> {
     },
     firstTokenTimeoutMs: config.llmFirstTokenTimeoutMs,
   });
-  const tts = new DualTtsEngine(config.ttsVoices, config.ttsNumThreads);
-  const vadProbe = new VoiceActivityDetector(
-    config.vadModelPath,
-    config.vadThreshold,
-    config.vadTrailSilenceMs
-  );
-  const vadOnnxReady = vadProbe.usingSileroOnnx;
+  const tts = new DualTtsEngine(config.ttsVoices, config.ttsNumThreads, config.modelsDir);
+  const isVadModelReady = () => fs.existsSync(config.vadModelPath);
   void llm.refreshHealth();
+
+  const activeSockets = new Set<{ socket: WebSocket; session: VoiceSessionOrchestrator }>();
+  const broadcastWsEvent = (evt: ServerControlEvent) => {
+    const payload = JSON.stringify(evt);
+    for (const entry of activeSockets) {
+      if (entry.socket.readyState === 1) {
+        entry.socket.send(payload);
+      }
+    }
+  };
+  const broadcastSystemStatusAll = async () => {
+    await Promise.all(
+      Array.from(activeSockets).map((entry) => entry.session.sendSystemStatus().catch(() => undefined))
+    );
+  };
+
+  const modelsDir = config.modelsDir ?? path.join(WORKSPACE_ROOT, "models");
+  let currentEmbeddingsMode: "bge_m3" | "hashed_fallback" = "hashed_fallback";
+
+  const serviceManager = new ServiceProcessManager({
+    workspaceRoot: WORKSPACE_ROOT,
+    modelsDir,
+    ollamaHost: config.ollamaHost,
+    onServicesChanged: (snap) => {
+      downloadManager.setOllamaInstalledTags(snap.ollama.models.map((m) => m.name));
+      broadcastWsEvent({
+        type: "services_update",
+        nativeServices: snap.nativeServices,
+        docker: snap.docker,
+        timestamp: Date.now(),
+      });
+    },
+  });
+
+  const downloadManager = new ModelDownloadManager(modelsDir, {
+    ollamaHost: config.ollamaHost,
+    isModelActiveInMemory: (id) => {
+      if (id === "silero_vad") return isVadModelReady();
+      if (id === "nllb_200") return nmt.isReady;
+      if (id === "bge_m3") return currentEmbeddingsMode === "bge_m3";
+      const ttsTarget = TTS_VOICE_MODEL_MAP[id];
+      if (ttsTarget) {
+        return tts.getStatus().ttsVoices[ttsTarget.lang][ttsTarget.gender];
+      }
+      return false;
+    },
+    onStateChanged: (items) => {
+      broadcastWsEvent({
+        type: "downloads_update",
+        items,
+        timestamp: Date.now(),
+      });
+    },
+    onModelInstalled: async (id) => {
+      const ttsTarget = TTS_VOICE_MODEL_MAP[id];
+      if (ttsTarget) {
+        await tts.reloadVoice(ttsTarget.lang, ttsTarget.gender);
+      } else if (id === "nllb_200") {
+        await nmt.reload();
+      } else if (id === "bge_m3") {
+        const res = await mcp.reloadEmbeddings();
+        currentEmbeddingsMode = res.embeddingsMode;
+      } else if (id === "whisper_si") {
+        await serviceManager.startNativeService("whisper-si").catch(() => undefined);
+      } else if (id === "whisper_ta") {
+        await serviceManager.startNativeService("whisper-ta").catch(() => undefined);
+      } else if (id === "whisper_en") {
+        await serviceManager.startNativeService("whisper-en").catch(() => undefined);
+      } else if (id === "whisper_bin_cpu" || id === "whisper_bin_cuda") {
+        await serviceManager.autoStartInstalledWhispers();
+      } else if (id.startsWith("ollama:")) {
+        await llm.refreshHealth().catch(() => undefined);
+      }
+      const snap = await serviceManager.getSnapshot();
+      downloadManager.setOllamaInstalledTags(snap.ollama.models.map((m) => m.name));
+      broadcastWsEvent({
+        type: "services_update",
+        nativeServices: snap.nativeServices,
+        docker: snap.docker,
+        timestamp: Date.now(),
+      });
+      await broadcastSystemStatusAll();
+    },
+    onModelDeleted: async (id) => {
+      await serviceManager.stopWhisperServicesUsingModel(id);
+      const ttsTarget = TTS_VOICE_MODEL_MAP[id];
+      if (ttsTarget) {
+        tts.unloadVoice(ttsTarget.lang, ttsTarget.gender);
+      } else if (id === "nllb_200") {
+        await nmt.unload();
+      } else if (id === "bge_m3") {
+        const res = await mcp.reloadEmbeddings();
+        currentEmbeddingsMode = res.embeddingsMode;
+      }
+      const snap = await serviceManager.getSnapshot();
+      downloadManager.setOllamaInstalledTags(snap.ollama.models.map((m) => m.name));
+      broadcastWsEvent({
+        type: "services_update",
+        nativeServices: snap.nativeServices,
+        docker: snap.docker,
+        timestamp: Date.now(),
+      });
+      await broadcastSystemStatusAll();
+    },
+  });
 
   const envMemoryKeys: Partial<Record<MemoryEngineId, string>> = {
     openviking: process.env.OPENVIKING_API_KEY?.trim() || undefined,
@@ -285,6 +417,7 @@ async function main(): Promise<void> {
   const savedMemConfig = localStore.getMemoryEngineConfig();
   const effectiveMemKeys = getEffectiveMemoryKeys();
   const currentMemStatus = await mcp.getMemoryEngineStatus();
+  currentEmbeddingsMode = currentMemStatus.embeddingsMode ?? "hashed_fallback";
   const startupEngine = savedMemConfig?.engine ?? currentMemStatus.engine;
   const startupKey = effectiveMemKeys[startupEngine];
   const startupNamespace =
@@ -331,6 +464,7 @@ async function main(): Promise<void> {
   void transportManager.start();
   void nmt.init();
   void tts.init();
+  void serviceManager.autoStartInstalledWhispers();
 
   const oauthStates = new Map<string, number>();
 
@@ -404,6 +538,7 @@ async function main(): Promise<void> {
     ]);
     const ttsStatus = tts.getStatus();
     const publicAi = llm.getPublicSettings();
+    currentEmbeddingsMode = memStatus.embeddingsMode ?? currentEmbeddingsMode;
     const memDetail =
       memStatus.mode === "external_local" && !memStatus.externalConnected
         ? memStatus.hasApiKey === false && memStatus.engine === "supermemory"
@@ -418,7 +553,7 @@ async function main(): Promise<void> {
     return {
       ok: true,
       services: {
-        vad: vadOnnxReady,
+        vad: isVadModelReady(),
         mcp: mcp.isConnected,
         nllb: nmt.isReady,
         nllbError: nmt.lastError,
@@ -438,6 +573,7 @@ async function main(): Promise<void> {
         memoryEngine: memStatus.engine,
         memoryEngineMode: memStatus.mode,
         memoryExternalOk: memStatus.externalConnected,
+        embeddingsMode: currentEmbeddingsMode,
         memoryDetail: memDetail,
         voiceTransport: transportHealth?.transport ?? transportManager.getActiveConfig().transport,
         voiceTransportOk: transportHealth?.connected ?? false,
@@ -1395,6 +1531,204 @@ async function main(): Promise<void> {
     return { sessionId, removed };
   });
 
+  // =========================================================================
+  // Model Downloads, Native Services & Optional Docker Manager
+  // =========================================================================
+  app.get("/api/models/catalog", async (request) => {
+    requireAuth(request);
+    const [ollamaStatus, capabilities] = await Promise.all([
+      serviceManager.getOllamaStatus(),
+      serviceManager.getCapabilities(),
+    ]);
+    downloadManager.setOllamaInstalledTags(ollamaStatus.models.map((m) => m.name));
+    return {
+      catalog: MODEL_CATALOG,
+      ollamaRecommended: OLLAMA_RECOMMENDED_MODELS,
+      dockerCatalog: OPTIONAL_DOCKER_SERVICES,
+      downloads: downloadManager.getAllStates(),
+      capabilities,
+    };
+  });
+
+  app.get("/api/downloads", async (request) => {
+    requireAuth(request);
+    const ollamaStatus = await serviceManager.getOllamaStatus();
+    downloadManager.setOllamaInstalledTags(ollamaStatus.models.map((m) => m.name));
+    return {
+      items: downloadManager.getAllStates(),
+    };
+  });
+
+  app.post("/api/downloads/start", async (request) => {
+    requireSuperadmin(request);
+    const { id } = DownloadIdBodySchema.parse(request.body);
+    try {
+      const state = await downloadManager.startDownload(id);
+      return { item: state, items: downloadManager.getAllStates() };
+    } catch (err) {
+      throw new AuthHttpError(
+        400,
+        "DOWNLOAD_START_FAILED",
+        err instanceof Error ? err.message : "Could not start download."
+      );
+    }
+  });
+
+  app.post("/api/downloads/pause", async (request) => {
+    requireSuperadmin(request);
+    const { id } = DownloadIdBodySchema.parse(request.body);
+    const state = downloadManager.pauseDownload(id);
+    return { item: state, items: downloadManager.getAllStates() };
+  });
+
+  app.post("/api/downloads/cancel", async (request) => {
+    requireSuperadmin(request);
+    const { id } = DownloadIdBodySchema.parse(request.body);
+    const state = await downloadManager.cancelDownload(id);
+    return { item: state, items: downloadManager.getAllStates() };
+  });
+
+  app.post("/api/downloads/delete", async (request) => {
+    requireSuperadmin(request);
+    const { id } = DownloadIdBodySchema.parse(request.body);
+    try {
+      const state = await downloadManager.deleteModel(id);
+      return { item: state, items: downloadManager.getAllStates() };
+    } catch (err) {
+      throw new AuthHttpError(
+        400,
+        "MODEL_DELETE_FAILED",
+        err instanceof Error ? err.message : "Could not remove model."
+      );
+    }
+  });
+
+  app.post("/api/downloads/batch", async (request) => {
+    requireSuperadmin(request);
+    const body = BatchDownloadBodySchema.parse(request.body);
+    await downloadManager.startBatch(body.ids);
+    return { items: downloadManager.getAllStates() };
+  });
+
+  app.post("/api/downloads/pause-all", async (request) => {
+    requireSuperadmin(request);
+    downloadManager.pauseAll();
+    return { items: downloadManager.getAllStates() };
+  });
+
+  app.post("/api/downloads/resume-all", async (request) => {
+    requireSuperadmin(request);
+    await downloadManager.resumeAll();
+    return { items: downloadManager.getAllStates() };
+  });
+
+  app.post("/api/downloads/cancel-all", async (request) => {
+    requireSuperadmin(request);
+    await downloadManager.cancelAll();
+    return { items: downloadManager.getAllStates() };
+  });
+
+  app.get("/api/services", async (request) => {
+    requireAuth(request);
+    const [snapshot, capabilities] = await Promise.all([
+      serviceManager.getSnapshot(),
+      serviceManager.getCapabilities(),
+    ]);
+    downloadManager.setOllamaInstalledTags(snapshot.ollama.models.map((m) => m.name));
+    return { ...snapshot, capabilities };
+  });
+
+  app.post("/api/services/:id/start", async (request) => {
+    requireSuperadmin(request);
+    const params = request.params as { id: string };
+    const id = assertSafeRouteId(params.id, "serviceId");
+    try {
+      const snapshot = await serviceManager.startService(id);
+      await broadcastSystemStatusAll();
+      return snapshot;
+    } catch (err) {
+      throw new AuthHttpError(
+        400,
+        "SERVICE_START_FAILED",
+        err instanceof Error ? err.message : "Could not start service."
+      );
+    }
+  });
+
+  app.post("/api/services/:id/stop", async (request) => {
+    requireSuperadmin(request);
+    const params = request.params as { id: string };
+    const id = assertSafeRouteId(params.id, "serviceId");
+    try {
+      const snapshot = await serviceManager.stopService(id);
+      await broadcastSystemStatusAll();
+      return snapshot;
+    } catch (err) {
+      throw new AuthHttpError(
+        400,
+        "SERVICE_STOP_FAILED",
+        err instanceof Error ? err.message : "Could not stop service."
+      );
+    }
+  });
+
+  app.post("/api/services/:id/restart", async (request) => {
+    requireSuperadmin(request);
+    const params = request.params as { id: string };
+    const id = assertSafeRouteId(params.id, "serviceId");
+    try {
+      const snapshot = await serviceManager.restartService(id);
+      await broadcastSystemStatusAll();
+      return snapshot;
+    } catch (err) {
+      throw new AuthHttpError(
+        400,
+        "SERVICE_RESTART_FAILED",
+        err instanceof Error ? err.message : "Could not restart service."
+      );
+    }
+  });
+
+  app.post("/api/services/docker/:id/pull", async (request) => {
+    requireSuperadmin(request);
+    const params = request.params as { id: string };
+    const id = assertSafeRouteId(params.id, "dockerServiceId") as OptionalDockerServiceId;
+    try {
+      return await serviceManager.pullDockerService(id);
+    } catch (err) {
+      throw new AuthHttpError(
+        400,
+        "DOCKER_PULL_FAILED",
+        err instanceof Error ? err.message : "Could not pull Docker image."
+      );
+    }
+  });
+
+  app.post("/api/services/docker/:id/pull-stop", async (request) => {
+    requireSuperadmin(request);
+    const params = request.params as { id: string };
+    const id = assertSafeRouteId(params.id, "dockerServiceId") as OptionalDockerServiceId;
+    return serviceManager.stopPullDockerService(id);
+  });
+
+  app.post("/api/services/docker/:id/remove", async (request) => {
+    requireSuperadmin(request);
+    const params = request.params as { id: string };
+    const id = assertSafeRouteId(params.id, "dockerServiceId") as OptionalDockerServiceId;
+    const body = DockerPullBodySchema.parse(request.body ?? {});
+    try {
+      const snap = await serviceManager.removeDockerService(id, body.removeImage);
+      await broadcastSystemStatusAll();
+      return snap;
+    } catch (err) {
+      throw new AuthHttpError(
+        400,
+        "DOCKER_REMOVE_FAILED",
+        err instanceof Error ? err.message : "Could not remove Docker service."
+      );
+    }
+  });
+
   // Authenticated Bidirectional Real-Time WebSocket
   app.get("/ws", { websocket: true }, (socket, request) => {
     const token = extractBearerToken(request);
@@ -1426,6 +1760,8 @@ async function main(): Promise<void> {
       userRole: user.role,
       getTransportHealth: () => transportManager.healthCheck(),
     });
+    const entry = { socket, session };
+    activeSockets.add(entry);
 
     void session.sendSystemStatus();
 
@@ -1434,12 +1770,15 @@ async function main(): Promise<void> {
     });
 
     socket.on("close", () => {
+      activeSockets.delete(entry);
       transportManager.getBrowserAdapter().registerBrowserSession(-1);
       session.dispose();
     });
   });
 
   const shutdown = async () => {
+    downloadManager.shutdownPauseAll();
+    await serviceManager.stopAllManagedProcesses();
     await transportManager.stop();
     await app.close();
     await mcp.close();

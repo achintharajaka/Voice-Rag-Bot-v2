@@ -10,6 +10,11 @@ import type {
   ReplyLanguageMode,
   SubsystemHealth,
 } from "./types.js";
+import type {
+  DockerOverviewStatus,
+  ManagedServiceInfo,
+  ModelDownloadState,
+} from "./models-catalog.js";
 
 export const LangCodeSchema = z.enum(["sin_Sinh", "tam_Taml", "eng_Latn"]);
 export const UiLanguageSchema = z.enum(["en", "si", "ta"]);
@@ -193,6 +198,17 @@ export type ServerControlEvent =
   | {
       type: "system_status";
       services: SubsystemHealth;
+      timestamp: number;
+    }
+  | {
+      type: "downloads_update";
+      items: ModelDownloadState[];
+      timestamp: number;
+    }
+  | {
+      type: "services_update";
+      nativeServices: ManagedServiceInfo[];
+      docker: DockerOverviewStatus;
       timestamp: number;
     }
   | {
@@ -464,3 +480,24 @@ export const BackupImportRequestSchema = z.object({
     memory: z.record(z.string(), z.unknown()),
   }),
 });
+
+export const SAFE_DOWNLOAD_ID_REGEX = /^(?:[a-z0-9_]+|ollama:[a-zA-Z0-9._:/-]{1,120})$/;
+
+export const BatchDownloadBodySchema = z
+  .object({
+    ids: z.array(z.string().regex(SAFE_DOWNLOAD_ID_REGEX)).max(30),
+    autoStartServices: z.boolean().optional().default(true),
+  })
+  .strict();
+
+export const WhisperHardwareBodySchema = z
+  .object({
+    hardware: z.enum(["cpu", "cuda"]),
+  })
+  .strict();
+
+export const DockerPullBodySchema = z
+  .object({
+    removeImage: z.boolean().optional().default(false),
+  })
+  .strict();

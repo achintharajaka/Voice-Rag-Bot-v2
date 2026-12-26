@@ -157,6 +157,7 @@ export class VoiceSessionOrchestrator {
         ? this.deps.getTransportHealth().catch(() => null)
         : Promise.resolve(null),
     ]);
+    const vadReady = this.vad.reloadIfReady();
     const ttsStatus = this.deps.tts.getStatus();
     const publicAi = this.deps.llm.getPublicSettings();
     if (memStatus?.mode) {
@@ -170,7 +171,7 @@ export class VoiceSessionOrchestrator {
     this.sendJson({
       type: "system_status",
       services: {
-        vad: this.vad.usingSileroOnnx,
+        vad: vadReady,
         mcp: this.deps.mcp.isConnected,
         nllb: this.deps.nmt.isReady,
         whisperSi: asrStatus.whisperSi,
@@ -189,6 +190,7 @@ export class VoiceSessionOrchestrator {
         memoryEngine: memStatus?.engine ?? "openviking",
         memoryEngineMode: memStatus?.mode ?? "embedded",
         memoryExternalOk: memStatus?.externalConnected ?? true,
+        embeddingsMode: memStatus?.embeddingsMode ?? "hashed_fallback",
         memoryDetail:
           memStatus && memStatus.mode === "external_local" && !memStatus.externalConnected
             ? memStatus.hasApiKey === false && memStatus.engine === "supermemory"

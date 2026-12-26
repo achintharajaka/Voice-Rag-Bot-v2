@@ -113,6 +113,7 @@ interface ModelsViewProps {
   health: SubsystemHealth | null;
   sectionOrder: ModelsSectionId[];
   onChangeSectionOrder: (next: ModelsSectionId[]) => void;
+  onOpenSettings: () => void;
   onReturnToStudio: () => void;
 }
 
@@ -164,6 +165,7 @@ export function ModelsView({
   health,
   sectionOrder,
   onChangeSectionOrder,
+  onOpenSettings,
   onReturnToStudio,
 }: ModelsViewProps) {
   const copy = getCopy(uiLang);
@@ -1285,6 +1287,9 @@ export function ModelsView({
                   </p>
                 </div>
                 <div className="chips-row">
+                  <button type="button" className="m3-btn tonal" onClick={onOpenSettings}>
+                    {copy.nav.settings} (Downloads)
+                  </button>
                   <button type="button" className="m3-btn" onClick={onToggleTts}>
                     <span key={String(ttsEnabled)} className="icon-swap">
                       {ttsEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
@@ -1382,7 +1387,7 @@ export function ModelsView({
             Whisper English: {health?.whisperEn ?? "shared"}
           </span>
           <span className={`m3-badge ${health?.nllb ? "ok" : ""}`}>
-            NLLB-200 600M: {health?.nllb ? "Ready" : "Loading"}
+            NLLB-200 600M: {health?.nllb ? "Ready" : "Not Downloaded"}
           </span>
           <span className={`m3-badge ${health?.mcp ? "ok" : "err"}`}>
             Memory ({health?.memoryEngine ?? memoryEngine}): {health?.mcp ? "Ready" : "Offline"}

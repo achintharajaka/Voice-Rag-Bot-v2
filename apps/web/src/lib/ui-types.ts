@@ -9,7 +9,7 @@ import type {
   VoiceGender,
 } from "@voice-rag/shared";
 
-export type AppTab = "studio" | "models" | "memory" | "info";
+export type AppTab = "studio" | "models" | "settings" | "memory" | "info";
 
 export type InfoTopicId =
   | "overview"

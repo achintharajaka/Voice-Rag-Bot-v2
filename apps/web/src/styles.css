@@ -1922,3 +1922,134 @@ code {
     transform: translateX(240%);
   }
 }
+
+/* Setup Wizard & Settings Download Manager */
+.wizard-modal {
+  width: 100%;
+  max-width: 780px;
+  max-height: 92svh;
+  overflow-y: auto;
+  animation: dropdown-morph 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wizard-icon-badge {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.wizard-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.wizard-choice-card {
+  text-align: left;
+  background: var(--md-surface);
+  border: 1.5px solid var(--md-outline-variant);
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.wizard-choice-card:hover:not(:disabled) {
+  background: var(--md-surface-container);
+}
+
+.wizard-choice-card:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.wizard-choice-card.selected {
+  border-color: var(--md-primary);
+  background: color-mix(in srgb, var(--md-primary-container) 45%, var(--md-surface));
+}
+
+.wizard-features-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wizard-feature-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface);
+  cursor: pointer;
+}
+
+.download-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 14px;
+}
+
+.download-card {
+  gap: 10px;
+  border: 1px solid var(--md-outline-variant);
+}
+
+.download-card.installed {
+  border-color: color-mix(in srgb, var(--md-primary) 34%, var(--md-outline-variant));
+}
+
+.download-card.active {
+  border-color: var(--md-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-primary) 16%, transparent);
+}
+
+.download-friendly-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  background: var(--md-surface);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.download-meta-label {
+  display: block;
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--md-primary);
+  margin-bottom: 3px;
+}
+
+.download-meta-text {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--md-on-surface);
+}
+
+.download-tech-box {
+  font-size: 0.76rem;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--md-surface-container);
+  color: var(--md-on-surface-variant);
+  word-break: break-word;
+}
+
+@media (max-width: 560px) {
+  .download-cards-grid {
+    grid-template-columns: 1fr;
+  }
+}
