@@ -1,6 +1,7 @@
 {
   "name": "voice-rag-translator",
   "version": "2.0.0",
+  "packageManager": "pnpm@12.23.0",
   "private": true,
   "description": "Bidirectional Sinhala <-> Tamil Voice RAG Translation System (100% Open-Source, Zero-Python Runtime)",
   "license": "MIT",
